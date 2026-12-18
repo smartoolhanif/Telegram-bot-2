@@ -153,6 +153,146 @@ function parseChannelLink(rawLink, manualChannelId = '') {
   throw new Error('Invalid channel link. Use @channel, https://t.me/channel, or a private invite link https://t.me/+...');
 }
 
+function normalizeRequiredChannelEntry(entry) {
+  if (!entry || typeof entry !== 'object') {
+    throw new Error('Each required channel must be an object.');
+  }
+  const rawLink = String(entry.link || entry.invite_url || entry.channel_link || entry.chat_id || '').trim();
+  const rawId = String(entry.chat_id || entry.channel_id || '').trim();
+  const label = String(entry.label || '').trim().slice(0, 60);
+
+  if (!rawLink && !rawId) return null;
+
+  let parsed = { channel_username: '', channel_invite_url: '' };
+  if (rawLink) {
+    parsed = parseChannelLink(rawLink, rawId);
+  } else if (/^-100\d{5,}$/.test(rawId) || /^@[A-Za-z][A-Za-z0-9_]{3,31}$/.test(rawId)) {
+    parsed = parseChannelLink(rawId, rawId);
+  } else {
+    throw new Error(`Invalid required channel ID: ${rawId}`);
+  }
+
+  const chatId = (parsed.channel_username || rawId).trim();
+  const inviteUrl = (parsed.channel_invite_url || (entry.invite_url ? String(entry.invite_url).trim() : '')).trim();
+  if (!chatId) {
+    throw new Error('Private invite links require a numeric Channel ID (-100...).');
+  }
+  return {
+    chat_id: chatId,
+    invite_url: inviteUrl,
+    label: label || (!chatId.startsWith('-100') ? chatId : 'Required Channel'),
+  };
+}
+
+function parseRequiredChannelsInput(input) {
+  let list = input;
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        list = JSON.parse(trimmed);
+      } catch (_) {
+        throw new Error('Invalid required channels JSON.');
+      }
+    } else {
+      // Allow newline-separated entries: link or link|chat_id|label
+      list = trimmed
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const parts = line.split('|').map((s) => s.trim());
+          return {
+            link: parts[0] || '',
+            chat_id: parts[1] || '',
+            label: parts[2] || '',
+          };
+        });
+    }
+  }
+  if (!Array.isArray(list)) {
+    throw new Error('Required channels must be a list.');
+  }
+  const seen = new Set();
+  const out = [];
+  for (const item of list) {
+    const norm = normalizeRequiredChannelEntry(item);
+    if (!norm) continue;
+    const key = norm.chat_id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(norm);
+  }
+  if (out.length > 10) {
+    throw new Error('Maximum 10 required channels are supported.');
+  }
+  return out;
+}
+
+function getRequiredChannels() {
+  const raw = getAllRawSettings();
+  const primaryId = String(raw.channel_username || '').trim();
+  const primaryUrl = String(raw.channel_invite_url || '').trim();
+  const out = [];
+  const seen = new Set();
+
+  if (primaryId) {
+    seen.add(primaryId.toLowerCase());
+    out.push({
+      chat_id: primaryId,
+      invite_url: primaryUrl || (!primaryId.startsWith('-100') ? `https://t.me/${primaryId.replace(/^@/, '')}` : ''),
+      label: !primaryId.startsWith('-100') ? primaryId : 'Main Channel',
+    });
+  }
+
+  try {
+    const extra = JSON.parse(raw.required_channels_json || '[]');
+    if (Array.isArray(extra)) {
+      for (const item of extra) {
+        if (!item || !item.chat_id) continue;
+        const cid = String(item.chat_id).trim();
+        if (!cid) continue;
+        const key = cid.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+          chat_id: cid,
+          invite_url: String(item.invite_url || '').trim() || (!cid.startsWith('-100') ? `https://t.me/${cid.replace(/^@/, '')}` : ''),
+          label: String(item.label || '').trim() || (!cid.startsWith('-100') ? cid : 'Required Channel'),
+        });
+      }
+    }
+  } catch (_) {
+    // ignore malformed json
+  }
+  return out;
+}
+
+function getStarsPackages() {
+  const raw = getSetting('stars_packages', '[]');
+  try {
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed
+        .map((p) => ({
+          joins: Math.max(1, Math.floor(Number(p.joins))),
+          discount_pct: Math.min(90, Math.max(0, Number(p.discount_pct || 0))),
+        }))
+        .filter((p) => Number.isFinite(p.joins) && p.joins > 0)
+        .sort((a, b) => a.joins - b.joins);
+    }
+  } catch (_) {
+    // fallback
+  }
+  return [
+    { joins: 100, discount_pct: 0 },
+    { joins: 500, discount_pct: 5 },
+    { joins: 1000, discount_pct: 10 },
+    { joins: 5000, discount_pct: 15 },
+  ];
+}
+
 function normalizeSupportContact(raw) {
   const val = String(raw || '').trim();
   if (!val) return '';
@@ -272,6 +412,12 @@ function validateAndNormalizeSettings(payload) {
     const parsed = parseChannelLink(link, cid);
     updates.channel_username = parsed.channel_username;
     updates.channel_invite_url = parsed.channel_invite_url;
+  }
+
+  if (payload.required_channels !== undefined || payload.required_channels_json !== undefined) {
+    const rawChannels = payload.required_channels !== undefined ? payload.required_channels : payload.required_channels_json;
+    const normalized = parseRequiredChannelsInput(rawChannels);
+    updates.required_channels_json = JSON.stringify(normalized);
   }
 
   if (payload.support_username !== undefined) {
@@ -423,6 +569,118 @@ function validateAndNormalizeSettings(payload) {
     updates.rank_gold_bonus = validateCoinNumber(payload.rank_gold_bonus, 'Gold rank bonus');
   }
 
+  if (payload.default_referrer_user_id !== undefined) {
+    const refUid = String(payload.default_referrer_user_id || '').trim();
+    if (refUid && !/^\d{1,20}$/.test(refUid)) {
+      throw new Error('Official referrer User ID must be a numeric ID.');
+    }
+    updates.default_referrer_user_id = refUid;
+  }
+
+  if (payload.require_verified_referrer !== undefined) {
+    updates.require_verified_referrer =
+      payload.require_verified_referrer === true || payload.require_verified_referrer === 'true' ? 'true' : 'false';
+  }
+
+  if (payload.stars_enabled !== undefined) {
+    updates.stars_enabled =
+      payload.stars_enabled === true || payload.stars_enabled === 'true' ? 'true' : 'false';
+  }
+
+  if (payload.stars_per_join !== undefined) {
+    const n = Number(payload.stars_per_join);
+    if (!Number.isInteger(n) || n < 1 || n > 1000) {
+      throw new Error('Stars per join must be a whole number between 1 and 1000.');
+    }
+    updates.stars_per_join = String(n);
+  }
+
+  if (payload.reward_coins_per_join !== undefined) {
+    updates.reward_coins_per_join = validateCoinNumber(
+      payload.reward_coins_per_join,
+      'User reward coins per join',
+      { allowZero: false }
+    );
+  }
+
+  const nextStarsMin =
+    payload.min_users !== undefined ? Number(payload.min_users) : Number(current.min_users || 20);
+  const nextStarsMax =
+    payload.max_users !== undefined ? Number(payload.max_users) : Number(current.max_users || 10000);
+
+  if (payload.min_users !== undefined) {
+    if (!Number.isInteger(nextStarsMin) || nextStarsMin < 1 || nextStarsMin > 100000) {
+      throw new Error('Minimum promoted joins must be a whole number >= 1.');
+    }
+    updates.min_users = String(nextStarsMin);
+  }
+  if (payload.max_users !== undefined || payload.min_users !== undefined) {
+    if (!Number.isInteger(nextStarsMax) || nextStarsMax < nextStarsMin || nextStarsMax > 1000000) {
+      throw new Error('Maximum promoted joins must be a whole number >= minimum joins.');
+    }
+    if (payload.max_users !== undefined) {
+      updates.max_users = String(nextStarsMax);
+    }
+  }
+
+  if (payload.stars_packages !== undefined) {
+    let list = payload.stars_packages;
+    if (typeof list === 'string') {
+      try {
+        list = JSON.parse(list);
+      } catch (_) {
+        throw new Error('Stars packages must be valid JSON.');
+      }
+    }
+    if (!Array.isArray(list) || list.length === 0 || list.length > 10) {
+      throw new Error('Provide between 1 and 10 Stars packages.');
+    }
+    const cleanPkgs = list.map((p) => {
+      const joins = Number(p?.joins);
+      const disc = Number(p?.discount_pct ?? 0);
+      if (!Number.isInteger(joins) || joins < 1 || joins > 1000000) {
+        throw new Error('Each package joins count must be a positive whole number.');
+      }
+      if (!Number.isFinite(disc) || disc < 0 || disc > 90) {
+        throw new Error('Each package discount % must be between 0 and 90.');
+      }
+      return { joins, discount_pct: Number(disc.toFixed(2)) };
+    });
+    cleanPkgs.sort((a, b) => a.joins - b.joins);
+    updates.stars_packages = JSON.stringify(cleanPkgs);
+  }
+
+  if (payload.require_campaign_approval !== undefined) {
+    updates.require_campaign_approval =
+      payload.require_campaign_approval === true || payload.require_campaign_approval === 'true'
+        ? 'true'
+        : 'false';
+  }
+
+  if (payload.retention_days !== undefined) {
+    const n = Number(payload.retention_days);
+    if (!Number.isInteger(n) || n < 0 || n > 90) {
+      throw new Error('Retention check days must be between 0 and 90.');
+    }
+    updates.retention_days = String(n);
+  }
+
+  if (payload.daily_channel_task_cap !== undefined) {
+    const n = Number(payload.daily_channel_task_cap);
+    if (!Number.isInteger(n) || n < 0 || n > 500) {
+      throw new Error('Daily channel task cap must be between 0 and 500 (0 = unlimited).');
+    }
+    updates.daily_channel_task_cap = String(n);
+  }
+
+  if (payload.stars_to_taka_estimate !== undefined) {
+    const n = Number(payload.stars_to_taka_estimate);
+    if (!Number.isFinite(n) || n <= 0 || n > 1000) {
+      throw new Error('Estimated BDT per Star must be greater than 0.');
+    }
+    updates.stars_to_taka_estimate = String(Number(n.toFixed(4)));
+  }
+
   return updates;
 }
 
@@ -480,6 +738,27 @@ function getSafeSettingsForClient() {
     rank_silver_bonus: Number(raw.rank_silver_bonus ?? 250),
     rank_gold_min: Number(raw.rank_gold_min ?? 100),
     rank_gold_bonus: Number(raw.rank_gold_bonus ?? 500),
+    default_referrer_user_id: raw.default_referrer_user_id || '',
+    require_verified_referrer: raw.require_verified_referrer === 'true',
+    required_channels: getRequiredChannels(),
+    extra_required_channels: (() => {
+      try {
+        const parsed = JSON.parse(raw.required_channels_json || '[]');
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (_) {
+        return [];
+      }
+    })(),
+    stars_enabled: raw.stars_enabled !== 'false',
+    stars_per_join: Number(raw.stars_per_join ?? 2),
+    reward_coins_per_join: Number(raw.reward_coins_per_join ?? 20),
+    min_users: Number(raw.min_users ?? 20),
+    max_users: Number(raw.max_users ?? 10000),
+    stars_packages: getStarsPackages(),
+    require_campaign_approval: raw.require_campaign_approval === 'true',
+    retention_days: Number(raw.retention_days ?? 3),
+    daily_channel_task_cap: Number(raw.daily_channel_task_cap ?? 20),
+    stars_to_taka_estimate: Number(raw.stars_to_taka_estimate ?? 1.8),
   };
 }
 
@@ -580,6 +859,7 @@ function renderTemplate(key, extraVars = {}, lang = 'en') {
     support: raw.support_username || 'Support',
     bot_username: raw.bot_username ? `@${raw.bot_username}` : 'this bot',
     channel: channelDisplay,
+    retention_days: String(Number(raw.retention_days ?? 3)),
     ...extraVars,
   };
 
@@ -599,6 +879,9 @@ module.exports = {
   getNumericSetting,
   getBoolSetting,
   parseChannelLink,
+  parseRequiredChannelsInput,
+  getRequiredChannels,
+  getStarsPackages,
   getSupportUrl,
   isIpAllowed,
   normalizeIp,

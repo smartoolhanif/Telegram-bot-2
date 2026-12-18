@@ -27,6 +27,8 @@ const {
   saveTexts,
   resetTextToDefault,
   getNumericSetting,
+  getSetting,
+  parseRequiredChannelsInput,
   normalizeIp,
 } = require('../services/settings');
 const {
@@ -73,6 +75,16 @@ const {
 const { logAdminAction, getAdminLogs } = require('../services/audit');
 const { unitsToPoisha, unitsToCoins, formatCoins, formatBdt } = require('../services/money');
 const { notifyUser } = require('../bot/handlers');
+const { ensureOfficialReferrerUser, getRecentReferralDiagnostics } = require('../bot/referral');
+const {
+  listCampaignsAdmin,
+  adminUpdateCampaign,
+  listCampaignJoinsAdmin,
+  clawbackJoinAndFreeSlot,
+  listStarsOrdersAdmin,
+  refundStarsOrder,
+  getStarsDashboardStats,
+} = require('../services/stars');
 
 const DHAKA_OFFSET_MS = 6 * 60 * 60 * 1000;
 
@@ -507,9 +519,21 @@ function createAdminRouter(botManager) {
       .all();
 
     const activePromo = getActiveReferralPromo(now);
+    const botStatus = botManager.getStatus();
+    const starsStats = getStarsDashboardStats(todayMs);
+    const referralRejections24h = db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM referral_logs WHERE event = 'referral_rejected' AND created_at >= ?`
+      )
+      .get(now - 24 * 60 * 60 * 1000).cnt;
 
     res.json({
-      botStatus: botManager.getStatus(),
+      botStatus,
+      channelWarnings: botStatus.channel_warnings || [],
+      paidNeedsAttentionCount: Number(starsStats.paidNeedsAttentionCount || 0),
+      starsToTakaEstimate: getNumericSetting('stars_to_taka_estimate', 1.8),
+      starsStats,
+      referralRejections24h: Number(referralRejections24h || 0),
       activePromo,
       stats: {
         totalUsers: Number(userStats.total || 0),
@@ -572,6 +596,8 @@ function createAdminRouter(botManager) {
       where.push(`u.is_verified = 0`);
     } else if (filter === 'blocked') {
       where.push(`u.is_blocked = 1`);
+    } else if (filter === 'flagged') {
+      where.push(`u.is_flagged = 1`);
     }
 
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -640,6 +666,8 @@ function createAdminRouter(botManager) {
       .all(userId);
 
     const withdrawals = getUserWithdrawals(userId, 50);
+    const botUsername = botManager.getStatus().bot_username || getSetting('bot_username', '');
+    const miniappUrl = getSetting('miniapp_url', '');
 
     res.json({
       user,
@@ -650,6 +678,8 @@ function createAdminRouter(botManager) {
       transactions: txData,
       referrals,
       withdrawals,
+      botUsername,
+      miniappUrl,
     });
   });
 
@@ -733,6 +763,23 @@ function createAdminRouter(botManager) {
   });
 
   // ── Referrals ──────────────────────────────────────────────────────────────
+  function buildOfficialReferrerPayload(officialUser) {
+    const botUsername = botManager.getStatus().bot_username || getSetting('bot_username', '');
+    const miniappUrl = getSetting('miniapp_url', '');
+    const payload = `r${officialUser.ref_code}`;
+    return {
+      user_id: officialUser.id,
+      first_name: officialUser.first_name || 'Official Admin',
+      username: officialUser.username || null,
+      ref_code: officialUser.ref_code,
+      payload,
+      bot_link: botUsername ? `https://t.me/${botUsername}?start=${payload}` : '',
+      miniapp_link: miniappUrl
+        ? `${miniappUrl}${miniappUrl.includes('?') ? '&' : '?'}ref=${payload}`
+        : '',
+    };
+  }
+
   router.get('/referrals/overview', (req, res) => {
     const db = getDb();
     const totals = db
@@ -753,6 +800,7 @@ function createAdminRouter(botManager) {
         `SELECT u.id, u.username, u.first_name,
                 COUNT(r.id) AS total_refs,
                 COALESCE(SUM(CASE WHEN r.status = 'completed' THEN 1 ELSE 0 END), 0) AS successful_refs,
+                COALESCE(SUM(CASE WHEN r.status = 'pending' THEN 1 ELSE 0 END), 0) AS pending_refs,
                 COALESCE(SUM(r.reward_units), 0) AS reward_units,
                 COALESCE(w.total_commission_units, 0) AS commission_units
          FROM users u
@@ -764,14 +812,50 @@ function createAdminRouter(botManager) {
       )
       .all();
 
+    const officialUser = ensureOfficialReferrerUser();
+
     res.json({
       totals,
       topReferrers,
+      officialReferrer: buildOfficialReferrerPayload(officialUser),
       rates: {
         referral_reward: getNumericSetting('referral_reward', 25),
         commission_percent: getNumericSetting('commission_percent', 10),
       },
     });
+  });
+
+  router.get('/referrals/official-link', (req, res) => {
+    const officialUser = ensureOfficialReferrerUser();
+    res.json({ officialReferrer: buildOfficialReferrerPayload(officialUser) });
+  });
+
+  router.post('/referrals/official-link', (req, res) => {
+    try {
+      const rawId = String(req.body?.user_id || '').trim();
+      if (rawId && !/^\d{1,20}$/.test(rawId)) {
+        return res.status(400).json({ error: 'Telegram user ID must be numeric.' });
+      }
+      const officialUser = ensureOfficialReferrerUser(rawId || null);
+      logAdminAction({
+        action: 'official_referrer_updated',
+        category: 'users',
+        target: String(officialUser.id),
+        details: { ref_code: officialUser.ref_code },
+        ip: getClientIp(req),
+      });
+      res.json({ ok: true, officialReferrer: buildOfficialReferrerPayload(officialUser) });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/referrals/diagnostics', (req, res) => {
+    const reason = String(req.query.reason || '').trim();
+    const event = String(req.query.event || '').trim();
+    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200);
+    const data = getRecentReferralDiagnostics({ reason, event, limit });
+    res.json(data);
   });
 
   router.get('/referrals/relationships', (req, res) => {
@@ -1613,6 +1697,8 @@ function createAdminRouter(botManager) {
           referrals: 0,
           coins_issued: 0,
           paid_bdt: 0,
+          stars_earned: 0,
+          channel_task_coins: 0,
         });
       }
       return buckets.get(key);
@@ -1645,11 +1731,27 @@ function createAdminRouter(botManager) {
 
     const txs = db
       .prepare(
-        `SELECT created_at, amount_units FROM transactions WHERE amount_units > 0 AND type NOT IN ('withdrawal_refund') AND created_at >= ? AND created_at <= ?`
+        `SELECT created_at, type, amount_units FROM transactions WHERE amount_units > 0 AND type NOT IN ('withdrawal_refund') AND created_at >= ? AND created_at <= ?`
       )
       .all(fromMs, toMs);
     for (const tx of txs) {
-      ensureBucket(keyFn(tx.created_at)).coins_issued += unitsToCoins(tx.amount_units);
+      const b = ensureBucket(keyFn(tx.created_at));
+      const c = unitsToCoins(tx.amount_units);
+      b.coins_issued += c;
+      if (tx.type === 'channel_task_reward') {
+        b.channel_task_coins += c;
+      }
+    }
+
+    const starOrders = db
+      .prepare(
+        `SELECT paid_at, stars_amount
+         FROM stars_orders
+         WHERE status IN ('paid', 'paid_needs_attention') AND paid_at IS NOT NULL AND paid_at >= ? AND paid_at <= ?`
+      )
+      .all(fromMs, toMs);
+    for (const o of starOrders) {
+      ensureBucket(keyFn(o.paid_at)).stars_earned += Number(o.stars_amount || 0);
     }
 
     const paids = db
@@ -1669,6 +1771,7 @@ function createAdminRouter(botManager) {
         ...b,
         coins_issued: Number(b.coins_issued.toFixed(2)),
         paid_bdt: Number(b.paid_bdt.toFixed(2)),
+        channel_task_coins: Number(b.channel_task_coins.toFixed(2)),
       }));
 
     const coinsPerRupee = getNumericSetting('coins_per_rupee', 100);
@@ -1689,12 +1792,23 @@ function createAdminRouter(botManager) {
         acc.referrals += cur.referrals;
         acc.coins_issued += cur.coins_issued;
         acc.paid_bdt += cur.paid_bdt;
+        acc.stars_earned += cur.stars_earned;
+        acc.channel_task_coins += cur.channel_task_coins;
         return acc;
       },
-      { new_users: 0, verified_users: 0, referrals: 0, coins_issued: 0, paid_bdt: 0 }
+      {
+        new_users: 0,
+        verified_users: 0,
+        referrals: 0,
+        coins_issued: 0,
+        paid_bdt: 0,
+        stars_earned: 0,
+        channel_task_coins: 0,
+      }
     );
     summary.coins_issued = Number(summary.coins_issued.toFixed(2));
     summary.paid_bdt = Number(summary.paid_bdt.toFixed(2));
+    summary.channel_task_coins = Number(summary.channel_task_coins.toFixed(2));
     summary.liability_paise = liabilityPaise;
 
     res.json({
@@ -1702,6 +1816,7 @@ function createAdminRouter(botManager) {
       group,
       from: formatDhakaDayKey(fromMs),
       to: formatDhakaDayKey(toMs),
+      starsToTakaEstimate: getNumericSetting('stars_to_taka_estimate', 1.8),
       summary,
       series,
     });
@@ -1758,6 +1873,9 @@ function createAdminRouter(botManager) {
         });
       }
 
+      const channelsChanged =
+        updates.channel_username !== undefined || updates.required_channels_json !== undefined;
+
       let testResult = null;
       if (needsReconnect) {
         await botManager.restart();
@@ -1769,6 +1887,9 @@ function createAdminRouter(botManager) {
           details: { status: botManager.getStatus().status },
           ip: getClientIp(req),
         });
+      } else if (channelsChanged) {
+        botManager.channelErrors.clear();
+        testResult = await botManager.testConnection();
       }
 
       res.json({
@@ -1785,15 +1906,28 @@ function createAdminRouter(botManager) {
   router.post('/settings/test', async (req, res) => {
     try {
       const tokenOverride = String(req.body?.bot_token || '').trim();
-      let channelOverride = '';
+      const channelsOverride = [];
       if (req.body?.channel_link || req.body?.channel_id) {
         const norm = validateAndNormalizeSettings({
           channel_link: req.body.channel_link,
           channel_id: req.body.channel_id,
         });
-        channelOverride = norm.channel_username || '';
+        if (norm.channel_username) {
+          channelsOverride.push({ chat_id: norm.channel_username, label: norm.channel_username });
+        }
       }
-      const result = await botManager.testConnection({ tokenOverride, channelOverride });
+      if (req.body?.required_channels !== undefined) {
+        const extra = parseRequiredChannelsInput(req.body.required_channels);
+        for (const ch of extra) {
+          if (!channelsOverride.some((x) => x.chat_id.toLowerCase() === ch.chat_id.toLowerCase())) {
+            channelsOverride.push(ch);
+          }
+        }
+      }
+      const result = await botManager.testConnection({
+        tokenOverride,
+        channelsOverride: channelsOverride.length > 0 ? channelsOverride : null,
+      });
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err.message });
@@ -1921,6 +2055,173 @@ function createAdminRouter(botManager) {
       page,
       totalPages: Math.max(Math.ceil(data.total / limit), 1),
     });
+  });
+
+  // ── Stars Promotion Marketplace & Campaigns ────────────────────────────────
+  router.get('/stars/settings', (req, res) => {
+    res.json({ settings: getSafeSettingsForClient() });
+  });
+
+  router.post('/stars/settings', (req, res) => {
+    try {
+      const allowedKeys = [
+        'stars_enabled',
+        'stars_per_join',
+        'reward_coins_per_join',
+        'min_users',
+        'max_users',
+        'stars_packages',
+        'require_campaign_approval',
+        'retention_days',
+        'daily_channel_task_cap',
+        'stars_to_taka_estimate',
+      ];
+      const filtered = {};
+      for (const k of allowedKeys) {
+        if (req.body && req.body[k] !== undefined) {
+          filtered[k] = req.body[k];
+        }
+      }
+      const updates = validateAndNormalizeSettings(filtered);
+      if (Object.keys(updates).length > 0) {
+        saveSettings(updates);
+        logAdminAction({
+          action: 'stars_settings_updated',
+          category: 'stars',
+          target: 'stars_marketplace',
+          details: updates,
+          ip: getClientIp(req),
+        });
+      }
+      res.json({ ok: true, settings: getSafeSettingsForClient() });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/campaigns', (req, res) => {
+    const status = String(req.query.status || '').trim();
+    const search = String(req.query.search || '').trim();
+    const page = Math.max(Number(req.query.page) || 1, 1);
+    res.json(listCampaignsAdmin({ status, search, page, limit: 25 }));
+  });
+
+  router.post('/campaigns/:id/action', (req, res) => {
+    try {
+      const campaign = adminUpdateCampaign({
+        campaignId: Number(req.params.id),
+        action: String(req.body?.action || '').trim(),
+        reason: String(req.body?.reason || '').trim(),
+        ip: getClientIp(req),
+      });
+      res.json({ ok: true, campaign });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/campaigns/:id/joins', (req, res) => {
+    const db = getDb();
+    const cid = Number(req.params.id);
+    const campaign = db.prepare(`SELECT * FROM campaigns WHERE id = ?`).get(cid);
+    if (!campaign) return res.status(404).json({ error: 'Campaign not found.' });
+    const data = listCampaignJoinsAdmin(cid, { limit: 150, offset: 0 });
+    res.json({ campaign, ...data });
+  });
+
+  router.post('/campaigns/joins/:joinId/reverse', (req, res) => {
+    try {
+      const result = clawbackJoinAndFreeSlot({
+        joinId: Number(req.params.joinId),
+        newStatus: 'reversed',
+        reason: String(req.body?.reason || '').trim() || 'Reversed by administrator',
+        ip: getClientIp(req),
+      });
+      res.json({ ok: true, result });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/stars/orders', (req, res) => {
+    const status = String(req.query.status || '').trim();
+    const search = String(req.query.search || '').trim();
+    const page = Math.max(Number(req.query.page) || 1, 1);
+    res.json(listStarsOrdersAdmin({ status, search, page, limit: 25 }));
+  });
+
+  router.post('/stars/orders/:orderId/refund', async (req, res) => {
+    try {
+      const order = await refundStarsOrder({
+        orderId: req.params.orderId,
+        telegram: botManager.bot?.telegram,
+        reason: String(req.body?.reason || '').trim() || 'Admin refund',
+        ip: getClientIp(req),
+      });
+      res.json({ ok: true, order });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.get('/export/stars-orders', (req, res) => {
+    const db = getDb();
+    logAdminAction({
+      action: 'csv_exported',
+      category: 'stars',
+      target: 'stars_orders.csv',
+      ip: getClientIp(req),
+    });
+
+    const stmt = db.prepare(
+      `SELECT o.*, u.username AS owner_username
+       FROM stars_orders o
+       LEFT JOIN users u ON u.id = o.owner_user_id
+       ORDER BY o.created_at DESC`
+    );
+
+    sendCsvDownload(
+      res,
+      `stars-orders-${formatDhakaDayKey(Date.now())}.csv`,
+      [
+        'Order ID',
+        'Owner Telegram ID',
+        'Owner Username',
+        'Channel ID',
+        'Channel Username',
+        'Target Joins',
+        'Stars Paid',
+        'Reward Coins/Join',
+        'Status',
+        'Telegram Payment Charge ID',
+        'Campaign ID',
+        'Error / Note',
+        'Created At',
+        'Paid At',
+        'Refunded At',
+      ],
+      function* () {
+        for (const o of stmt.iterate()) {
+          yield [
+            o.order_id,
+            o.owner_user_id,
+            o.owner_username ? `@${o.owner_username}` : '',
+            o.channel_id,
+            o.channel_username || '',
+            o.target_joins,
+            o.stars_amount,
+            unitsToCoins(o.reward_units_per_join),
+            o.status,
+            o.telegram_payment_charge_id || '',
+            o.campaign_id || '',
+            o.error_note || '',
+            new Date(o.created_at).toISOString(),
+            o.paid_at ? new Date(o.paid_at).toISOString() : '',
+            o.refunded_at ? new Date(o.refunded_at).toISOString() : '',
+          ];
+        }
+      }
+    );
   });
 
   return router;

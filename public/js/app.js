@@ -135,9 +135,11 @@
     const known = [
       'paid', 'completed', 'active', 'approved', 'pending', 'rejected',
       'blocked', 'cancelled', 'sending', 'queued', 'failed',
+      'pending_review', 'paused', 'flagged', 'refunded', 'paid_needs_attention',
+      'left', 'reversed', 'joined', 'created',
     ];
     if (known.includes(s)) {
-      return `<span class="badge badge-${esc(s)}">${esc(s)}</span>`;
+      return `<span class="badge badge-${esc(s)}">${esc(s.replace(/_/g, ' '))}</span>`;
     }
     return `<span class="badge badge-muted">${esc(status)}</span>`;
   }
@@ -484,6 +486,22 @@
         </div>`;
     }
 
+    const channelAlerts = (data.channelWarnings || [])
+      .map((w) => `
+        <div class="alert-banner alert-danger">
+          <span><strong>Channel Verification Failing:</strong> ${esc(w.error)}</span>
+          <a href="#/settings" class="btn btn-sm btn-secondary">Fix Channel</a>
+        </div>`)
+      .join('');
+
+    const starsAttentionAlert = data.paidNeedsAttentionCount > 0
+      ? `
+        <div class="alert-banner alert-warning">
+          <span><strong>${data.paidNeedsAttentionCount}</strong> Stars payment order(s) could not auto-activate campaign and need admin review.</span>
+          <a href="#/stars-orders" class="btn btn-sm btn-secondary">Review Stars Orders</a>
+        </div>`
+      : '';
+
     let promoBanner = '';
     if (data.activePromo) {
       promoBanner = `
@@ -492,6 +510,15 @@
           <a href="#/promos" class="btn btn-sm btn-secondary">Manage Promos</a>
         </div>`;
     }
+
+    const ss = data.starsStats || {
+      totalStarsEarned: 0,
+      activeCampaigns: 0,
+      pendingReviewCampaigns: 0,
+      joinsDeliveredToday: 0,
+      channelTaskCoinsPaidUnits: 0,
+    };
+    const estStarsBdt = Number(ss.totalStarsEarned || 0) * Number(data.starsToTakaEstimate || 1.8);
 
     const chartHtml = buildDualChartHtml(data.chart, {
       firstKey: 'new_users',
@@ -507,11 +534,14 @@
       <div class="page-header">
         <h1 class="page-title">Dashboard</h1>
         <div class="btn-row">
+          <a href="#/campaigns" class="btn btn-secondary">Campaigns</a>
           <a href="#/broadcast" class="btn btn-secondary">Broadcast</a>
           <a href="#/reports" class="btn btn-secondary">Reports</a>
         </div>
       </div>
       ${botAlert}
+      ${channelAlerts}
+      ${starsAttentionAlert}
       ${promoBanner}
       <div class="stats-grid">
         <div class="stat-card">
@@ -532,11 +562,11 @@
         </div>
         <div class="stat-card">
           <div class="stat-head">
-            <span class="stat-label">Total Referrals</span>
+            <span class="stat-label">Confirmed Referrals</span>
             <span class="stat-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"></circle><circle cx="6" cy="12" r="3"></circle><circle cx="18" cy="19" r="3"></circle></svg></span>
           </div>
           <div class="stat-value" data-count="${s.successfulReferrals}">${s.successfulReferrals.toLocaleString('en-BD')}</div>
-          <div class="stat-sub">${s.pendingReferrals} pending verification</div>
+          <div class="stat-sub">${s.pendingReferrals} pending · ${data.referralRejections24h || 0} rejected (24h)</div>
         </div>
         <div class="stat-card">
           <div class="stat-head">
@@ -577,6 +607,30 @@
           </div>
           <div class="stat-value">${formatBdt(s.liabilityPaise)}</div>
           <div class="stat-sub">open requests + user wallets</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-head">
+            <span class="stat-label">Stars Earned ⭐</span>
+            <span class="stat-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg></span>
+          </div>
+          <div class="stat-value text-accent" data-count="${ss.totalStarsEarned}">${Number(ss.totalStarsEarned || 0).toLocaleString('en-BD')}</div>
+          <div class="stat-sub">~${formatBdt(Math.round(estStarsBdt * 100))} est.</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-head">
+            <span class="stat-label">Promoted Campaigns</span>
+            <span class="stat-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"></path></svg></span>
+          </div>
+          <div class="stat-value" data-count="${ss.activeCampaigns}">${Number(ss.activeCampaigns || 0).toLocaleString('en-BD')}</div>
+          <div class="stat-sub">${ss.pendingReviewCampaigns || 0} pending review · ${ss.joinsDeliveredToday || 0} joins today</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-head">
+            <span class="stat-label">Channel Task Coins 🪙</span>
+            <span class="stat-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 11 12 14 22 4"></polyline></svg></span>
+          </div>
+          <div class="stat-value text-yellow">${formatCoins(ss.channelTaskCoinsPaidUnits)}</div>
+          <div class="stat-sub">net coins paid (after clawbacks)</div>
         </div>
       </div>
 
@@ -714,6 +768,7 @@
           <option value="verified">Channel joined</option>
           <option value="unverified">Not verified</option>
           <option value="blocked">Blocked</option>
+          <option value="flagged">Flagged (debt/clawback)</option>
         </select>
         <button id="u-go" class="btn btn-secondary" type="button">Search</button>
       </div>
@@ -757,7 +812,7 @@
                     <td class="text-yellow">${formatCoins(u.balance_units)} 🪙</td>
                     <td>${u.referral_count}</td>
                     <td>${tagsHtml}</td>
-                    <td>${u.is_blocked ? statusBadge('blocked') : (u.is_verified ? statusBadge('active') : '<span class="badge badge-muted">not verified</span>')}</td>
+                    <td>${u.is_blocked ? statusBadge('blocked') : (u.is_verified ? statusBadge('active') : '<span class="badge badge-muted">not verified</span>')} ${u.is_flagged ? statusBadge('flagged') : ''}</td>
                     <td>${formatDate(u.created_at)}</td>
                     <td><button class="btn btn-sm btn-secondary edit-coins-btn" data-uid="${u.id}" data-bal="${u.balance_units}" type="button">Edit coins</button></td>
                   </tr>`;
@@ -813,6 +868,8 @@
       const lc = data.ledgerCheck;
       const rs = data.refStats;
 
+      const botRefLink = data.botUsername ? `https://t.me/${data.botUsername}?start=r${u.ref_code}` : `r${u.ref_code}`;
+
       root.innerHTML = `
         <div class="page-header">
           <h1 class="page-title">${esc(u.first_name || 'User')} ${u.username ? '(@' + esc(u.username) + ')' : ''}</h1>
@@ -822,6 +879,8 @@
             <button id="up-block" class="btn ${u.is_blocked ? 'btn-success' : 'btn-danger'}" type="button">${u.is_blocked ? 'Unblock' : 'Block user'}</button>
           </div>
         </div>
+
+        ${u.is_flagged ? `<div class="alert-banner alert-danger"><span><strong>Flagged Account:</strong> ${esc(u.flag_reason || 'Retention clawback shortfall / debt')}</span></div>` : ''}
 
         <div class="grid-3">
           <div class="card">
@@ -834,9 +893,10 @@
               <div class="kv-label">Registered</div><div>${formatDate(u.created_at)}</div>
               <div class="kv-label">Last active</div><div>${formatDate(u.last_active_at)}</div>
               <div class="kv-label">Channel</div><div>${u.is_verified ? statusBadge('active') : '<span class="badge badge-muted">not joined</span>'}</div>
-              <div class="kv-label">Status</div><div>${u.is_blocked ? statusBadge('blocked') : statusBadge('active')}</div>
+              <div class="kv-label">Status</div><div>${u.is_blocked ? statusBadge('blocked') : statusBadge('active')} ${u.is_flagged ? statusBadge('flagged') : ''}</div>
               <div class="kv-label">Referral source</div><div>${u.referred_by ? `<a href="#/users/${u.referred_by}">${u.referrer_username ? '@' + esc(u.referrer_username) : u.referred_by}</a>` : 'Organic'}</div>
               <div class="kv-label">Referral code</div><div class="mono">${esc(u.ref_code)}</div>
+              <div class="kv-label">Referral link</div><div><div class="ref-link-row"><div class="qr-link-box mono">${esc(botRefLink)}</div><button id="up-copy-ref" class="btn btn-sm btn-secondary" type="button">Copy</button></div></div>
               <div class="kv-label">Payment Account</div><div>${formatPayAccountHtml(u)}</div>
             </div>
           </div>
@@ -849,6 +909,7 @@
               <div class="kv-label">Total earned</div><div>${formatCoins(w.total_earned_units)} 🪙</div>
               <div class="kv-label">Commission</div><div>${formatCoins(w.total_commission_units)} 🪙</div>
               <div class="kv-label">Withdrawn</div><div>${formatCoins(w.total_withdrawn_units)} 🪙</div>
+              ${w.debt_units > 0 ? `<div class="kv-label">Clawback Debt</div><div class="text-red">${formatCoins(w.debt_units)} 🪙</div>` : ''}
               <div class="kv-label">Ledger check</div><div>${lc.consistent ? '<span class="badge badge-green">OK</span>' : '<span class="badge badge-red">Mismatch</span>'}</div>
             </div>
           </div>
@@ -857,7 +918,7 @@
             <div class="card-title">Referrals</div>
             <div class="kv-list">
               <div class="kv-label">Direct</div><div>${rs.direct}</div>
-              <div class="kv-label">Successful</div><div class="text-green">${rs.successful}</div>
+              <div class="kv-label">Confirmed</div><div class="text-green">${rs.successful}</div>
               <div class="kv-label">Pending</div><div class="text-yellow">${rs.pending}</div>
               <div class="kv-label">Rejected</div><div class="text-red">${rs.rejected}</div>
               <div class="kv-label">Reward coins</div><div>${formatCoins(rs.reward_units)} 🪙</div>
@@ -968,6 +1029,14 @@
         openEditCoinsModal(u.id, w.balance_units, load);
       });
 
+      const copyRefBtn = $('#up-copy-ref', root);
+      if (copyRefBtn) {
+        copyRefBtn.addEventListener('click', () => {
+          navigator.clipboard?.writeText(botRefLink);
+          toast('Referral link copied');
+        });
+      }
+
       $('#up-block', root).addEventListener('click', () => {
         if (u.is_blocked) {
           api(`/api/users/${u.id}/block`, { method: 'POST', body: { blocked: false } })
@@ -1014,7 +1083,7 @@
   // ── Route: Referrals ───────────────────────────────────────────────────────
   async function renderReferrals(root) {
     const params = new URLSearchParams(location.hash.split('?')[1] || '');
-    let activeTab = params.get('tree') ? 'tree' : 'overview';
+    let activeTab = params.get('tree') ? 'tree' : (params.get('tab') || 'overview');
     let treeUserId = params.get('tree') || '';
 
     root.innerHTML = `
@@ -1023,8 +1092,9 @@
         <a href="/api/export/referrals" class="btn btn-secondary">Export Referrals CSV</a>
       </div>
       <div class="tabs" id="ref-tabs">
-        <button class="tab-btn" data-tab="overview">Overview</button>
+        <button class="tab-btn" data-tab="overview">Overview &amp; Official Link</button>
         <button class="tab-btn" data-tab="relationships">Relationships</button>
+        <button class="tab-btn" data-tab="diagnostics">Diagnostics &amp; Logs</button>
         <button class="tab-btn" data-tab="tree">Referral Tree</button>
         <button class="tab-btn" data-tab="rewards">Direct Rewards</button>
         <button class="tab-btn" data-tab="commission">Commission History</button>
@@ -1044,22 +1114,50 @@
       if (activeTab === 'overview') {
         const d = await api('/api/referrals/overview');
         const t = d.totals;
+        const off = d.officialReferrer || {};
         body.innerHTML = `
           <div class="stats-grid">
-            <div class="stat-card"><div class="stat-label">Total Referrals</div><div class="stat-value">${t.total}</div><div class="stat-sub">${t.completed} successful · ${t.pending} pending · ${t.rejected} rejected</div></div>
+            <div class="stat-card"><div class="stat-label">Total Referrals</div><div class="stat-value">${t.total}</div><div class="stat-sub">${t.completed} confirmed · ${t.pending} pending · ${t.rejected} rejected</div></div>
             <div class="stat-card"><div class="stat-label">Direct Rewards Paid</div><div class="stat-value text-yellow">${formatCoins(t.reward_units)} 🪙</div><div class="stat-sub">${d.rates.referral_reward} 🪙 per referral</div></div>
             <div class="stat-card"><div class="stat-label">Commission Paid</div><div class="stat-value text-yellow">${formatCoins(t.commission_units)} 🪙</div><div class="stat-sub">${d.rates.commission_percent}% lifetime</div></div>
           </div>
+
+          <div class="card">
+            <div class="card-title">Official Admin Referral Link <span class="badge badge-green">Real User Row #${esc(off.user_id || 1)}</span></div>
+            <div class="form-hint">Backed by real Telegram user row #${esc(off.user_id)} (${esc(off.first_name || 'Official Admin')}, code <span class="mono">${esc(off.ref_code || '')}</span>). New users opening this link are tracked and verified normally.</div>
+            <div class="form-grid-2">
+              <div class="form-group">
+                <label>Bot Referral Link</label>
+                <div class="ref-link-row">
+                  <div class="qr-link-box mono">${esc(off.bot_link || 'Connect bot token first to generate t.me link (payload: ' + (off.payload || '') + ')')}</div>
+                  ${off.bot_link ? `<button id="off-copy-bot" class="btn btn-sm btn-secondary" type="button">Copy Link</button>` : ''}
+                </div>
+              </div>
+              <div class="form-group">
+                <label>Mini App Deep Link</label>
+                <div class="ref-link-row">
+                  <div class="qr-link-box mono">${esc(off.miniapp_link || 'Configure Mini App URL in Bot Settings')}</div>
+                  ${off.miniapp_link ? `<button id="off-copy-app" class="btn btn-sm btn-secondary" type="button">Copy Link</button>` : ''}
+                </div>
+              </div>
+            </div>
+            <div class="toolbar">
+              <input id="off-uid" type="text" value="${esc(off.user_id || '')}" placeholder="Official Referrer Telegram ID">
+              <button id="off-save" class="btn btn-secondary" type="button">Update Official Referrer ID</button>
+            </div>
+          </div>
+
           <div class="card">
             <div class="card-title">Top 10 Referrers</div>
             <div class="table-wrap">
               <table>
-                <thead><tr><th>User</th><th>Successful</th><th>Total</th><th>Rewards</th><th>Commission</th></tr></thead>
+                <thead><tr><th>User</th><th>Confirmed</th><th>Pending</th><th>Total</th><th>Rewards</th><th>Commission</th></tr></thead>
                 <tbody>
-                  ${d.topReferrers.length === 0 ? `<tr><td colspan="5" class="text-muted">None</td></tr>` : d.topReferrers.map((u) => `
+                  ${d.topReferrers.length === 0 ? `<tr><td colspan="6" class="text-muted">None</td></tr>` : d.topReferrers.map((u) => `
                     <tr class="clickable" data-goto="#/users/${u.id}">
                       <td>${userLabel(u)}</td>
                       <td class="text-green">${u.successful_refs}</td>
+                      <td class="text-yellow">${u.pending_refs || 0}</td>
                       <td>${u.total_refs}</td>
                       <td class="text-yellow">${formatCoins(u.reward_units)} 🪙</td>
                       <td class="text-yellow">${formatCoins(u.commission_units)} 🪙</td>
@@ -1068,26 +1166,52 @@
               </table>
             </div>
           </div>`;
+
+        if ($('#off-copy-bot', body)) {
+          $('#off-copy-bot', body).addEventListener('click', () => {
+            navigator.clipboard?.writeText(off.bot_link);
+            toast('Official bot referral link copied');
+          });
+        }
+        if ($('#off-copy-app', body)) {
+          $('#off-copy-app', body).addEventListener('click', () => {
+            navigator.clipboard?.writeText(off.miniapp_link);
+            toast('Official Mini App referral link copied');
+          });
+        }
+        $('#off-save', body).addEventListener('click', async () => {
+          try {
+            await api('/api/referrals/official-link', {
+              method: 'POST',
+              body: { user_id: $('#off-uid', body).value.trim() },
+            });
+            toast('Official referral link updated');
+            loadTab();
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+        });
         $$('tr[data-goto]', body).forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.goto; }));
       } else if (activeTab === 'relationships') {
         let status = 'all', search = '', page = 1;
         body.innerHTML = `
           <div class="toolbar">
             <input id="rr-search" type="text" placeholder="Search ID or username">
-            <select id="rr-status"><option value="all">All</option><option value="completed">Completed</option><option value="pending">Pending</option><option value="rejected">Rejected</option></select>
+            <select id="rr-status"><option value="all">All</option><option value="completed">Confirmed</option><option value="pending">Pending</option><option value="rejected">Rejected</option></select>
             <button id="rr-go" class="btn btn-secondary" type="button">Filter</button>
           </div>
           <div class="card"><div class="table-wrap"><table>
-            <thead><tr><th>Referrer</th><th>Referred User</th><th>Status</th><th>Reward</th><th>Commission</th><th>Upline</th><th>Date</th></tr></thead>
+            <thead><tr><th>Referrer</th><th>Referred User</th><th>Status</th><th>Reason</th><th>Reward</th><th>Commission</th><th>Upline</th><th>Date</th></tr></thead>
             <tbody id="rr-tbody"></tbody>
           </table></div><div id="rr-pager" class="pagination"></div></div>`;
         const loadRel = async () => {
           const d = await api(`/api/referrals/relationships?status=${status}&search=${encodeURIComponent(search)}&page=${page}`);
-          $('#rr-tbody', body).innerHTML = d.rows.length === 0 ? `<tr><td colspan="7" class="text-muted">None</td></tr>` : d.rows.map((r) => `
+          $('#rr-tbody', body).innerHTML = d.rows.length === 0 ? `<tr><td colspan="8" class="text-muted">None</td></tr>` : d.rows.map((r) => `
             <tr>
               <td><a href="#/users/${r.referrer_id}">${esc(r.referrer_first_name || '')} ${r.referrer_username ? '@' + esc(r.referrer_username) : r.referrer_id}</a></td>
               <td><a href="#/users/${r.referred_id}">${esc(r.referred_first_name || '')} ${r.referred_username ? '@' + esc(r.referred_username) : r.referred_id}</a></td>
               <td>${statusBadge(r.status)}</td>
+              <td class="mono text-muted">${esc(r.rejection_reason || '—')}</td>
               <td class="text-yellow">${formatCoins(r.reward_units)} 🪙</td>
               <td class="text-yellow">${formatCoins(r.commission_units)} 🪙</td>
               <td>${r.upline_id ? `<a href="#/users/${r.upline_id}">${r.upline_username ? '@' + esc(r.upline_username) : r.upline_id}</a>` : '—'}</td>
@@ -1099,6 +1223,55 @@
         };
         $('#rr-go', body).addEventListener('click', () => { status = $('#rr-status', body).value; search = $('#rr-search', body).value.trim(); page = 1; loadRel(); });
         await loadRel();
+      } else if (activeTab === 'diagnostics') {
+        let reason = '';
+        let event = '';
+        body.innerHTML = `
+          <div class="toolbar">
+            <select id="rd-event">
+              <option value="">All events</option>
+              <option value="start_received">start_received</option>
+              <option value="referral_created_pending">referral_created_pending</option>
+              <option value="referral_completed">referral_completed</option>
+              <option value="referral_rejected">referral_rejected</option>
+            </select>
+            <select id="rd-reason">
+              <option value="">All reasons</option>
+              <option value="existing_user">existing_user</option>
+              <option value="self_referral">self_referral</option>
+              <option value="payload_invalid">payload_invalid</option>
+              <option value="referrer_not_found">referrer_not_found</option>
+              <option value="referrer_blocked">referrer_blocked</option>
+              <option value="referrer_not_verified">referrer_not_verified</option>
+              <option value="cycle_detected">cycle_detected</option>
+            </select>
+            <button id="rd-go" class="btn btn-secondary" type="button">Filter</button>
+          </div>
+          <div id="rd-summary" class="btn-row form-group"></div>
+          <div class="card"><div class="table-wrap"><table>
+            <thead><tr><th>Time</th><th>Event</th><th>Reason</th><th>User</th><th>Referrer</th><th>Code / Payload</th><th>Source</th></tr></thead>
+            <tbody id="rd-tbody"></tbody>
+          </table></div></div>`;
+        const loadDiag = async () => {
+          const d = await api(`/api/referrals/diagnostics?reason=${encodeURIComponent(reason)}&event=${encodeURIComponent(event)}&limit=100`);
+          $('#rd-summary', body).innerHTML = (d.summary || []).map((s) => `<span class="badge badge-yellow">${esc(s.reason)}: ${s.cnt}</span>`).join('');
+          $('#rd-tbody', body).innerHTML = d.rows.length === 0 ? `<tr><td colspan="7">${emptyStateHtml('No diagnostic logs yet', 'Referral attempts and rejections appear here.')}</td></tr>` : d.rows.map((l) => `
+            <tr>
+              <td>${formatDate(l.created_at)}</td>
+              <td class="mono">${esc(l.event)}</td>
+              <td class="mono ${l.reason ? 'text-red' : 'text-muted'}">${esc(l.reason || '—')}</td>
+              <td>${l.user_id ? `<a href="#/users/${l.user_id}">${l.user_username ? '@' + esc(l.user_username) : l.user_id}</a>` : '—'}</td>
+              <td>${l.referrer_id ? `<a href="#/users/${l.referrer_id}">${l.referrer_username ? '@' + esc(l.referrer_username) : l.referrer_id}</a>` : '—'}</td>
+              <td class="mono">${esc(l.ref_code || '')} ${l.payload ? '(' + esc(l.payload) + ')' : ''}</td>
+              <td><span class="badge badge-muted">${esc(l.source || 'bot')}</span></td>
+            </tr>`).join('');
+        };
+        $('#rd-go', body).addEventListener('click', () => {
+          event = $('#rd-event', body).value;
+          reason = $('#rd-reason', body).value;
+          loadDiag();
+        });
+        await loadDiag();
       } else if (activeTab === 'tree') {
         body.innerHTML = `
           <div class="toolbar">
@@ -1999,9 +2172,10 @@
       $('#rp-out', root).innerHTML = `
         <div class="stats-grid">
           <div class="stat-card"><div class="stat-label">New Users</div><div class="stat-value">${sm.new_users.toLocaleString('en-BD')}</div><div class="stat-sub">${sm.verified_users} verified</div></div>
-          <div class="stat-card"><div class="stat-label">Completed Referrals</div><div class="stat-value">${sm.referrals.toLocaleString('en-BD')}</div><div class="stat-sub">${esc(d.from)} → ${esc(d.to)}</div></div>
-          <div class="stat-card"><div class="stat-label">Coins Issued 🪙</div><div class="stat-value text-yellow">${sm.coins_issued.toLocaleString('en-BD')}</div><div class="stat-sub">excludes withdrawal refunds</div></div>
+          <div class="stat-card"><div class="stat-label">Confirmed Referrals</div><div class="stat-value">${sm.referrals.toLocaleString('en-BD')}</div><div class="stat-sub">${esc(d.from)} → ${esc(d.to)}</div></div>
+          <div class="stat-card"><div class="stat-label">Coins Issued 🪙</div><div class="stat-value text-yellow">${sm.coins_issued.toLocaleString('en-BD')}</div><div class="stat-sub">${(sm.channel_task_coins || 0).toLocaleString('en-BD')} from channel tasks</div></div>
           <div class="stat-card"><div class="stat-label">Taka Paid Out</div><div class="stat-value text-green">${formatBdt(Math.round(sm.paid_bdt * 100))}</div><div class="stat-sub">Current liability: ${formatBdt(sm.liability_paise)}</div></div>
+          <div class="stat-card"><div class="stat-label">Stars Earned ⭐</div><div class="stat-value text-accent">${Number(sm.stars_earned || 0).toLocaleString('en-BD')}</div><div class="stat-sub">~${formatBdt(Math.round(Number(sm.stars_earned || 0) * Number(d.starsToTakaEstimate || 1.8) * 100))} est.</div></div>
         </div>
         <div class="grid-2">
           <div class="card"><div class="card-title">User &amp; Referral Growth</div>${growthChart}</div>
@@ -2011,15 +2185,17 @@
           <div class="card-title">Breakdown (${esc(d.group)})</div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Period</th><th>New Users</th><th>Verified</th><th>Referrals</th><th>Coins Issued</th><th>Paid Out (৳)</th></tr></thead>
+              <thead><tr><th>Period</th><th>New Users</th><th>Verified</th><th>Referrals</th><th>Coins Issued</th><th>Channel Coins</th><th>Stars ⭐</th><th>Paid Out (৳)</th></tr></thead>
               <tbody>
-                ${d.series.length === 0 ? `<tr><td colspan="6" class="text-muted">No data in range</td></tr>` : d.series.slice().reverse().map((r) => `
+                ${d.series.length === 0 ? `<tr><td colspan="8" class="text-muted">No data in range</td></tr>` : d.series.slice().reverse().map((r) => `
                   <tr>
                     <td class="mono">${esc(r.key)}</td>
                     <td>${r.new_users}</td>
                     <td>${r.verified_users}</td>
                     <td>${r.referrals}</td>
                     <td class="text-yellow">${r.coins_issued.toLocaleString('en-BD')} 🪙</td>
+                    <td class="text-yellow">${Number(r.channel_task_coins || 0).toLocaleString('en-BD')} 🪙</td>
+                    <td class="text-accent">${Number(r.stars_earned || 0).toLocaleString('en-BD')} ⭐</td>
                     <td class="text-green">${formatBdt(Math.round(r.paid_bdt * 100))}</td>
                   </tr>`).join('')}
               </tbody>
@@ -2058,7 +2234,11 @@
           ? `<span class="badge badge-red">Not working</span>`
           : `<span class="badge badge-muted">Not connected</span>`;
 
-    root.innerHTML = `
+      const extraChannelsText = (s.extra_required_channels || [])
+        .map((c) => [c.invite_url || c.chat_id, c.chat_id, c.label].filter(Boolean).join('|'))
+        .join('\n');
+
+      root.innerHTML = `
       <div class="page-header">
         <h1 class="page-title">Bot Settings</h1>
         ${statusBadgeHtml}
@@ -2066,14 +2246,14 @@
 
       <form id="settings-form">
         <div class="card">
-          <div class="card-title">1. Connect your bot</div>
+          <div class="card-title">1. Connect your bot &amp; required channels</div>
           <div class="form-grid-2">
             <div class="form-group">
               <label for="s-token">Bot token ${s.has_bot_token ? '(' + esc(s.bot_token_hint) + ')' : ''}</label>
               <input id="s-token" type="password" placeholder="${s.has_bot_token ? 'Leave blank to keep current token' : '123456789:ABC...'}">
             </div>
             <div class="form-group">
-              <label for="s-channel">Channel link users must join</label>
+              <label for="s-channel">Primary required channel link users must join</label>
               <input id="s-channel" type="text" value="${esc(s.channel_link)}">
             </div>
             <div class="form-group">
@@ -2088,6 +2268,11 @@
               </div>
             </div>
           </div>
+          <div class="form-group">
+            <label for="s-extra-channels">Additional Required Channels (optional, one per line: <span class="mono">@channel</span> or <span class="mono">https://t.me/+invite|-1001234567890|Label</span>)</label>
+            <textarea id="s-extra-channels" placeholder="@second_channel&#10;https://t.me/+abc123|-1001234567890|VIP Group">${esc(extraChannelsText)}</textarea>
+            <div class="form-hint">Users must join ALL configured channels (primary + additional) before referrals, bonuses, or withdrawals unlock. Bot must be Admin in each channel.</div>
+          </div>
           <div class="btn-row">
             <button id="s-start-btn" type="button" class="btn btn-primary">${bs.status === 'connected' ? 'Save & Restart bot' : 'Save & Start bot'}</button>
             <button id="s-test-btn" type="button" class="btn btn-secondary">Test connection</button>
@@ -2096,7 +2281,7 @@
         </div>
 
         <div class="card">
-          <div class="card-title">2. Rewards &amp; withdrawal limits</div>
+          <div class="card-title">2. Rewards, referrals &amp; withdrawal limits</div>
           <div class="form-grid-3">
             <div class="form-group"><label for="s-reward">Coins per referral</label><input id="s-reward" type="number" step="0.0001" min="0" value="${s.referral_reward}"></div>
             <div class="form-group"><label for="s-comm">Lifetime commission %</label><input id="s-comm" type="number" step="0.01" min="0" max="100" value="${s.commission_percent}"></div>
@@ -2105,6 +2290,14 @@
             <div class="form-group"><label for="s-maxw">Maximum withdrawal (৳)</label><input id="s-maxw" type="number" step="1" min="1" value="${s.max_withdrawal}"></div>
             <div class="form-group"><label for="s-daily-limit">Daily limit per user (৳, 0 = off)</label><input id="s-daily-limit" type="number" step="1" min="0" value="${s.daily_withdrawal_limit_per_user ?? 0}"></div>
             <div class="form-group"><label for="s-max-pending">Max open requests per user (0 = unlimited)</label><input id="s-max-pending" type="number" step="1" min="0" value="${s.max_pending_withdrawals_per_user ?? 0}"></div>
+            <div class="form-group"><label for="s-def-referrer">Official Admin Referrer ID</label><input id="s-def-referrer" type="text" value="${esc(s.default_referrer_user_id || '')}" placeholder="Auto"></div>
+            <div class="form-group">
+              <label>&nbsp;</label>
+              <div class="switch-row">
+                <input id="s-req-ver-ref" type="checkbox" ${s.require_verified_referrer ? 'checked' : ''}>
+                <label for="s-req-ver-ref">Require verified referrer</label>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -2128,7 +2321,7 @@
         <details class="card">
           <summary>4. Advanced, Mini App &amp; IP Allowlist</summary>
           <div class="form-grid-2">
-            <div class="form-group"><label for="s-cid">Channel ID (private channel only)</label><input id="s-cid" type="text" value="${esc(s.channel_id)}"></div>
+            <div class="form-group"><label for="s-cid">Primary Channel ID (private channel only)</label><input id="s-cid" type="text" value="${esc(s.channel_id)}"></div>
             <div class="form-group"><label for="s-uname">Bot username</label><input id="s-uname" type="text" value="${esc(s.bot_username)}"></div>
             <div class="form-group">
               <label for="s-mode">Connection mode</label>
@@ -2193,6 +2386,7 @@
       const payload = {
         channel_link: $('#s-channel', root).value.trim(),
         channel_id: $('#s-cid', root).value.trim(),
+        required_channels: $('#s-extra-channels', root).value,
         support_username: $('#s-support', root).value.trim(),
         bot_enabled: $('#s-enabled', root).checked,
         referral_reward: $('#s-reward', root).value,
@@ -2202,6 +2396,8 @@
         max_withdrawal: $('#s-maxw', root).value,
         daily_withdrawal_limit_per_user: $('#s-daily-limit', root).value,
         max_pending_withdrawals_per_user: $('#s-max-pending', root).value,
+        default_referrer_user_id: $('#s-def-referrer', root).value.trim(),
+        require_verified_referrer: $('#s-req-ver-ref', root).checked,
         daily_bonus_coins: $('#s-daily-base', root).value,
         daily_streak_bonus_coins: $('#s-daily-streak', root).value,
         rank_bronze_min: $('#s-bmin', root).value,
@@ -2259,6 +2455,7 @@
             bot_token: $('#s-token', root).value.trim(),
             channel_link: $('#s-channel', root).value.trim(),
             channel_id: $('#s-cid', root).value.trim(),
+            required_channels: $('#s-extra-channels', root).value,
           },
         });
         showTestOutput(res);
@@ -2439,12 +2636,14 @@
         ['text_withdrawal_daily_limit', 'Daily limit reached ({daily_limit}, {remaining_bdt})'],
         ['text_withdrawal_max_pending', 'Max pending reached ({pending_count}, {max_pending})'],
       ]],
-      ['Gamification (Bonus, Ranks, Leaderboard, Tasks)', [
+      ['Gamification & Channel Marketplace', [
         ['text_daily_bonus_claimed', 'Daily bonus claimed ({bonus_coins}, {streak}, {longest_streak})'],
         ['text_daily_bonus_already', 'Daily bonus already claimed ({streak}, {longest_streak})'],
         ['text_rank_up', 'Rank up notification ({rank_label}, {referrals}, {bonus_line})'],
         ['text_leaderboard_intro', 'Leaderboard intro'],
         ['text_tasks_intro', 'Tasks & missions intro'],
+        ['text_channel_tasks_intro', 'Channel Tasks intro ({reward_coins}, {retention_days})'],
+        ['text_promote_intro', 'Promote Channel intro ({stars_per_join}, {min_users}, {max_users})'],
       ]],
       ['Help & Support', [
         ['text_help_intro', 'Help menu intro'],
@@ -2616,6 +2815,7 @@
       ['payments', 'Payments'],
       ['wallet', 'Wallet adjustments'],
       ['users', 'Users'],
+      ['stars', 'Stars & Campaigns'],
       ['settings', 'Settings'],
       ['content', 'Content'],
       ['logins', 'Logins'],
@@ -2662,6 +2862,374 @@
     await load();
   }
 
+  // ── Route: Promoted Campaigns ──────────────────────────────────────────────
+  async function renderCampaigns(root) {
+    let status = '';
+    let search = '';
+    let page = 1;
+
+    root.innerHTML = `
+      <div class="page-header">
+        <h1 class="page-title">Promoted Channel Campaigns</h1>
+        <a href="#/stars-settings" class="btn btn-secondary">Stars Pricing Settings</a>
+      </div>
+      <div class="tabs" id="cmp-tabs">
+        <button class="tab-btn active" data-st="" type="button">All</button>
+        <button class="tab-btn" data-st="pending_review" type="button">Pending Review</button>
+        <button class="tab-btn" data-st="active" type="button">Active</button>
+        <button class="tab-btn" data-st="paused" type="button">Paused</button>
+        <button class="tab-btn" data-st="completed" type="button">Completed</button>
+        <button class="tab-btn" data-st="flagged" type="button">Flagged</button>
+        <button class="tab-btn" data-st="rejected" type="button">Rejected</button>
+        <button class="tab-btn" data-st="cancelled" type="button">Cancelled</button>
+      </div>
+      <div class="toolbar">
+        <input id="cmp-search" type="text" placeholder="Search channel, order ID, owner ID">
+        <button id="cmp-go" class="btn btn-secondary" type="button">Search</button>
+      </div>
+      <div class="card">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>#</th><th>Channel</th><th>Owner</th><th>Joins Progress</th><th>Stars Paid</th><th>Reward/Join</th><th>Status</th><th>Actions</th></tr>
+            </thead>
+            <tbody id="cmp-tbody"></tbody>
+          </table>
+        </div>
+        <div id="cmp-pager" class="pagination"></div>
+      </div>
+    `;
+
+    function openJoinsModal(campaignId) {
+      openModal(`Campaign #${campaignId} · Join History`, `<div class="text-muted">Loading joins...</div>`, async (box) => {
+        const modalBox = box.closest('.modal-box');
+        if (modalBox) modalBox.classList.add('modal-wide');
+        try {
+          const d = await api(`/api/campaigns/${campaignId}/joins`);
+          box.innerHTML = `
+            <p class="text-muted">${esc(d.campaign.channel_title || d.campaign.channel_username || d.campaign.channel_id)} · ${d.campaign.delivered_joins}/${d.campaign.target_joins} delivered (${d.total} total join rows)</p>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>User</th><th>Reward</th><th>Status</th><th>Verified</th><th>Note</th><th>Action</th></tr></thead>
+                <tbody>
+                  ${d.rows.length === 0 ? `<tr><td colspan="6" class="text-muted">No joins yet</td></tr>` : d.rows.map((j) => `
+                    <tr>
+                      <td><a href="#/users/${j.user_id}">${userLabel(j)}</a> ${j.is_flagged ? statusBadge('flagged') : ''}</td>
+                      <td class="text-yellow">${formatCoins(j.reward_units)} 🪙</td>
+                      <td>${statusBadge(j.status)}</td>
+                      <td>${formatDate(j.verified_at)}</td>
+                      <td class="text-muted">${esc(j.note || '—')}</td>
+                      <td>${j.status === 'joined' ? `<button class="btn btn-sm btn-danger cmp-rev-join" data-jid="${j.id}" type="button">Reverse &amp; Free Slot</button>` : '—'}</td>
+                    </tr>`).join('')}
+                </tbody>
+              </table>
+            </div>`;
+          $$('.cmp-rev-join', box).forEach((btn) => {
+            btn.addEventListener('click', async () => {
+              try {
+                await api(`/api/campaigns/joins/${btn.dataset.jid}/reverse`, {
+                  method: 'POST',
+                  body: { reason: 'Reversed by administrator from Campaign Joins' },
+                });
+                toast('Join reversed & replacement slot freed');
+                openJoinsModal(campaignId);
+                load();
+              } catch (err) {
+                toast(err.message, 'error');
+              }
+            });
+          });
+        } catch (err) {
+          box.innerHTML = `<div class="form-error">${esc(err.message)}</div>`;
+        }
+      });
+    }
+
+    async function runCampaignAction(id, action, reason = '') {
+      try {
+        await api(`/api/campaigns/${id}/action`, {
+          method: 'POST',
+          body: { action, reason },
+        });
+        toast(`Campaign #${id}: ${action}`);
+        load();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }
+
+    async function load() {
+      const d = await api(
+        `/api/campaigns?status=${encodeURIComponent(status)}&search=${encodeURIComponent(search)}&page=${page}`
+      );
+      const tbody = $('#cmp-tbody', root);
+      tbody.innerHTML = d.rows.length === 0
+        ? `<tr><td colspan="8">${emptyStateHtml('No campaigns found', 'Channel promotion campaigns paid with Stars appear here.')}</td></tr>`
+        : d.rows.map((c) => {
+            const pct = Math.min(100, Math.round((Number(c.delivered_joins || 0) / Math.max(1, Number(c.target_joins || 1))) * 100));
+            const btns = [`<button class="btn btn-sm btn-secondary cmp-joins" data-id="${c.id}" type="button">Joins</button>`];
+            if (c.status === 'pending_review') {
+              btns.push(`<button class="btn btn-sm btn-success cmp-act" data-id="${c.id}" data-act="approve" type="button">Approve</button>`);
+              btns.push(`<button class="btn btn-sm btn-danger cmp-act-reason" data-id="${c.id}" data-act="reject" type="button">Reject</button>`);
+            } else if (c.status === 'active') {
+              btns.push(`<button class="btn btn-sm btn-secondary cmp-act" data-id="${c.id}" data-act="pause" type="button">Pause</button>`);
+              btns.push(`<button class="btn btn-sm btn-danger cmp-act-reason" data-id="${c.id}" data-act="flag" type="button">Flag</button>`);
+              btns.push(`<button class="btn btn-sm btn-danger cmp-act-reason" data-id="${c.id}" data-act="cancel" type="button">Cancel</button>`);
+            } else if (c.status === 'paused' || c.status === 'flagged') {
+              btns.push(`<button class="btn btn-sm btn-success cmp-act" data-id="${c.id}" data-act="resume" type="button">Resume</button>`);
+              btns.push(`<button class="btn btn-sm btn-danger cmp-act-reason" data-id="${c.id}" data-act="cancel" type="button">Cancel</button>`);
+            }
+            return `
+              <tr>
+                <td>#${c.id}<div class="mono text-muted">${esc(c.order_id || '')}</div></td>
+                <td>
+                  <strong>${esc(c.channel_title || c.channel_username || c.channel_id)}</strong>
+                  <div class="mono text-muted">${esc(c.channel_username || c.channel_id)}</div>
+                </td>
+                <td><a href="#/users/${c.owner_user_id}">${esc(c.owner_first_name || '')} ${c.owner_username ? '@' + esc(c.owner_username) : c.owner_user_id}</a></td>
+                <td>
+                  <div><strong>${c.delivered_joins}</strong> / ${c.target_joins} <span class="text-muted">(${c.left_count || 0} left · ${c.replacement_slots || 0} repl.)</span></div>
+                  <div class="progress-track"><div class="progress-fill" data-pct="${pct}"></div></div>
+                </td>
+                <td class="text-accent">${c.stars_paid} ⭐</td>
+                <td class="text-yellow">${formatCoins(c.reward_units_per_join)} 🪙</td>
+                <td>${statusBadge(c.status)}${c.flagged_reason ? `<div class="text-red">${esc(c.flagged_reason)}</div>` : ''}</td>
+                <td><div class="btn-row">${btns.join('')}</div></td>
+              </tr>`;
+          }).join('');
+
+      $$('.progress-fill', tbody).forEach((el) => {
+        el.style.setProperty('--prog-w', `${el.dataset.pct || 0}%`);
+      });
+      $$('.cmp-joins', tbody).forEach((btn) => {
+        btn.addEventListener('click', () => openJoinsModal(Number(btn.dataset.id)));
+      });
+      $$('.cmp-act', tbody).forEach((btn) => {
+        btn.addEventListener('click', () => runCampaignAction(Number(btn.dataset.id), btn.dataset.act));
+      });
+      $$('.cmp-act-reason', tbody).forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const act = btn.dataset.act;
+          openModal(`${act.toUpperCase()} Campaign #${btn.dataset.id}`, `
+            <div class="form-group"><label for="cmp-r">Reason / Note</label><input id="cmp-r" type="text" placeholder="Optional note"></div>
+            <div class="btn-row"><button id="cmp-ok" class="btn btn-danger" type="button">Confirm</button><button id="cmp-no" class="btn btn-secondary" type="button">Cancel</button></div>`,
+            (box) => {
+              $('#cmp-no', box).addEventListener('click', closeModal);
+              $('#cmp-ok', box).addEventListener('click', async () => {
+                closeModal();
+                await runCampaignAction(Number(btn.dataset.id), act, $('#cmp-r', box).value.trim());
+              });
+            });
+        });
+      });
+
+      $('#cmp-pager', root).innerHTML = `<span>Page ${d.page} of ${d.totalPages} (${d.total})</span><div class="btn-row"><button id="cmp-p" class="btn btn-sm btn-secondary" ${d.page <= 1 ? 'disabled' : ''}>Prev</button><button id="cmp-n" class="btn btn-sm btn-secondary" ${d.page >= d.totalPages ? 'disabled' : ''}>Next</button></div>`;
+      $('#cmp-p', root).addEventListener('click', () => { page--; load(); });
+      $('#cmp-n', root).addEventListener('click', () => { page++; load(); });
+    }
+
+    $$('#cmp-tabs .tab-btn', root).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        status = btn.dataset.st;
+        page = 1;
+        $$('#cmp-tabs .tab-btn', root).forEach((b) => b.classList.toggle('active', b.dataset.st === status));
+        load();
+      });
+    });
+    $('#cmp-go', root).addEventListener('click', () => { search = $('#cmp-search', root).value.trim(); page = 1; load(); });
+    $('#cmp-search', root).addEventListener('keydown', (e) => { if (e.key === 'Enter') { search = $('#cmp-search', root).value.trim(); page = 1; load(); } });
+    await load();
+  }
+
+  // ── Route: Stars Orders ────────────────────────────────────────────────────
+  async function renderStarsOrders(root) {
+    let status = '';
+    let search = '';
+    let page = 1;
+
+    root.innerHTML = `
+      <div class="page-header">
+        <h1 class="page-title">Telegram Stars Orders</h1>
+        <a href="/api/export/stars-orders" class="btn btn-secondary">Export Stars CSV</a>
+      </div>
+      <div class="tabs" id="so-tabs">
+        <button class="tab-btn active" data-st="" type="button">All</button>
+        <button class="tab-btn" data-st="paid" type="button">Paid</button>
+        <button class="tab-btn" data-st="paid_needs_attention" type="button">Needs Attention</button>
+        <button class="tab-btn" data-st="created" type="button">Unpaid / Created</button>
+        <button class="tab-btn" data-st="refunded" type="button">Refunded</button>
+      </div>
+      <div class="toolbar">
+        <input id="so-search" type="text" placeholder="Search order ID, channel, charge ID, owner ID">
+        <button id="so-go" class="btn btn-secondary" type="button">Search</button>
+      </div>
+      <div class="card">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Order ID</th><th>Owner</th><th>Channel</th><th>Stars</th><th>Delivered</th><th>Charge ID</th><th>Status</th><th>Date</th><th>Action</th></tr>
+            </thead>
+            <tbody id="so-tbody"></tbody>
+          </table>
+        </div>
+        <div id="so-pager" class="pagination"></div>
+      </div>
+    `;
+
+    async function load() {
+      const d = await api(
+        `/api/stars/orders?status=${encodeURIComponent(status)}&search=${encodeURIComponent(search)}&page=${page}`
+      );
+      const tbody = $('#so-tbody', root);
+      tbody.innerHTML = d.rows.length === 0
+        ? `<tr><td colspan="9">${emptyStateHtml('No Stars orders yet', 'Orders from Telegram Stars invoices appear here.')}</td></tr>`
+        : d.rows.map((o) => {
+            const canRefund = (o.status === 'paid' || o.status === 'paid_needs_attention') && Number(o.delivered_joins || 0) === 0;
+            return `
+              <tr>
+                <td class="mono">${esc(o.order_id)}</td>
+                <td><a href="#/users/${o.owner_user_id}">${esc(o.owner_first_name || '')} ${o.owner_username ? '@' + esc(o.owner_username) : o.owner_user_id}</a></td>
+                <td>${esc(o.channel_username || o.channel_id)}</td>
+                <td class="text-accent"><strong>${o.stars_amount} ⭐</strong></td>
+                <td>${o.delivered_joins || 0} / ${o.target_joins}</td>
+                <td class="mono text-muted">${esc(o.telegram_payment_charge_id || '—')}</td>
+                <td>${statusBadge(o.status)}${o.error_note ? `<div class="text-red">${esc(o.error_note)}</div>` : ''}</td>
+                <td>${formatDate(o.paid_at || o.created_at)}</td>
+                <td>${canRefund ? `<button class="btn btn-sm btn-danger so-refund" data-oid="${esc(o.order_id)}" data-stars="${o.stars_amount}" type="button">Refund Stars</button>` : '—'}</td>
+              </tr>`;
+          }).join('');
+
+      $$('.so-refund', tbody).forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const oid = btn.dataset.oid;
+          openModal(`Refund Stars Order ${oid}`, `
+            <p>Refund <strong>${btn.dataset.stars} ⭐</strong> via Telegram <code>refundStarPayment</code>? Only allowed when 0 joins have been delivered.</p>
+            <div class="form-group"><label for="so-ref-reason">Reason</label><input id="so-ref-reason" type="text" value="Admin 0-join refund"></div>
+            <div id="so-ref-err" class="form-error hidden"></div>
+            <div class="btn-row"><button id="so-ref-ok" class="btn btn-danger" type="button">Confirm Refund</button><button id="so-ref-no" class="btn btn-secondary" type="button">Cancel</button></div>`,
+            (box) => {
+              $('#so-ref-no', box).addEventListener('click', closeModal);
+              $('#so-ref-ok', box).addEventListener('click', async () => {
+                try {
+                  await api(`/api/stars/orders/${encodeURIComponent(oid)}/refund`, {
+                    method: 'POST',
+                    body: { reason: $('#so-ref-reason', box).value.trim() },
+                  });
+                  closeModal();
+                  toast('Stars order refunded');
+                  load();
+                } catch (err) {
+                  $('#so-ref-err', box).textContent = err.message;
+                  $('#so-ref-err', box).classList.remove('hidden');
+                }
+              });
+            });
+        });
+      });
+
+      $('#so-pager', root).innerHTML = `<span>Page ${d.page} of ${d.totalPages} (${d.total})</span><div class="btn-row"><button id="so-p" class="btn btn-sm btn-secondary" ${d.page <= 1 ? 'disabled' : ''}>Prev</button><button id="so-n" class="btn btn-sm btn-secondary" ${d.page >= d.totalPages ? 'disabled' : ''}>Next</button></div>`;
+      $('#so-p', root).addEventListener('click', () => { page--; load(); });
+      $('#so-n', root).addEventListener('click', () => { page++; load(); });
+    }
+
+    $$('#so-tabs .tab-btn', root).forEach((btn) => {
+      btn.addEventListener('click', () => {
+        status = btn.dataset.st;
+        page = 1;
+        $$('#so-tabs .tab-btn', root).forEach((b) => b.classList.toggle('active', b.dataset.st === status));
+        load();
+      });
+    });
+    $('#so-go', root).addEventListener('click', () => { search = $('#so-search', root).value.trim(); page = 1; load(); });
+    $('#so-search', root).addEventListener('keydown', (e) => { if (e.key === 'Enter') { search = $('#so-search', root).value.trim(); page = 1; load(); } });
+    await load();
+  }
+
+  // ── Route: Stars Settings ──────────────────────────────────────────────────
+  async function renderStarsSettings(root) {
+    const d = await api('/api/stars/settings');
+    const s = d.settings;
+
+    root.innerHTML = `
+      <div class="page-header">
+        <h1 class="page-title">Telegram Stars Promotion Settings</h1>
+        <a href="#/campaigns" class="btn btn-secondary">View Campaigns</a>
+      </div>
+      <form id="ss-form">
+        <div class="card">
+          <div class="card-title">Pricing, Rewards &amp; Limits</div>
+          <div class="switch-row">
+            <input id="ss-enabled" type="checkbox" ${s.stars_enabled ? 'checked' : ''}>
+            <label for="ss-enabled">Enable Telegram Stars Channel Promotion Marketplace</label>
+          </div>
+          <div class="form-grid-3">
+            <div class="form-group"><label for="ss-spj">Stars per join (⭐)</label><input id="ss-spj" type="number" step="0.01" min="0.01" value="${s.stars_per_join}"></div>
+            <div class="form-group"><label for="ss-rcpj">User reward coins per join (🪙)</label><input id="ss-rcpj" type="number" step="0.0001" min="0" value="${s.reward_coins_per_join}"></div>
+            <div class="form-group"><label for="ss-rate-bdt">Est. BDT value per 1 Star (৳)</label><input id="ss-rate-bdt" type="number" step="0.01" min="0.01" value="${s.stars_to_taka_estimate}"></div>
+            <div class="form-group"><label for="ss-minu">Minimum joins per campaign</label><input id="ss-minu" type="number" step="1" min="1" value="${s.min_users}"></div>
+            <div class="form-group"><label for="ss-maxu">Maximum joins per campaign</label><input id="ss-maxu" type="number" step="1" min="1" value="${s.max_users}"></div>
+            <div class="form-group"><label for="ss-ret">Retention hold check (days, 0 = off)</label><input id="ss-ret" type="number" step="1" min="0" max="90" value="${s.retention_days}"></div>
+            <div class="form-group"><label for="ss-cap">Daily channel task cap per user (0 = off)</label><input id="ss-cap" type="number" step="1" min="0" max="500" value="${s.daily_channel_task_cap}"></div>
+            <div class="form-group">
+              <label>&nbsp;</label>
+              <div class="switch-row">
+                <input id="ss-approve" type="checkbox" ${s.require_campaign_approval ? 'checked' : ''}>
+                <label for="ss-approve">Require admin approval after Stars payment</label>
+              </div>
+            </div>
+          </div>
+          <div id="ss-margin-hint" class="alert-banner alert-promo"></div>
+          <div class="form-group">
+            <label for="ss-pkgs">Preset Packages JSON (array of {"joins": number, "discount_pct": number})</label>
+            <textarea id="ss-pkgs">${esc(JSON.stringify(s.stars_packages || [], null, 2))}</textarea>
+          </div>
+          <button type="submit" class="btn btn-primary">Save Stars Settings</button>
+        </div>
+      </form>
+    `;
+
+    function updateMarginHint() {
+      const spj = Number($('#ss-spj', root).value || 0);
+      const rcpj = Number($('#ss-rcpj', root).value || 0);
+      const starBdt = Number($('#ss-rate-bdt', root).value || 1.8);
+      const coinsPerTaka = Number(s.coins_per_taka || s.coins_per_rupee || 100);
+      const revBdt = spj * starBdt;
+      const costBdt = rcpj / Math.max(1, coinsPerTaka);
+      const netBdt = revBdt - costBdt;
+      const marginPct = revBdt > 0 ? Math.round((netBdt / revBdt) * 100) : 0;
+      $('#ss-margin-hint', root).textContent = `Est. economics per join: Revenue ${spj} ⭐ (~৳${revBdt.toFixed(2)}) − User Payout ${rcpj} 🪙 (~৳${costBdt.toFixed(2)}) = Net ৳${netBdt.toFixed(2)} (${marginPct}% margin)`;
+    }
+
+    ['#ss-spj', '#ss-rcpj', '#ss-rate-bdt'].forEach((id) => {
+      $(id, root).addEventListener('input', updateMarginHint);
+    });
+    updateMarginHint();
+
+    $('#ss-form', root).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api('/api/stars/settings', {
+          method: 'POST',
+          body: {
+            stars_enabled: $('#ss-enabled', root).checked,
+            stars_per_join: Number($('#ss-spj', root).value),
+            reward_coins_per_join: Number($('#ss-rcpj', root).value),
+            stars_to_taka_estimate: Number($('#ss-rate-bdt', root).value),
+            min_users: Number($('#ss-minu', root).value),
+            max_users: Number($('#ss-maxu', root).value),
+            retention_days: Number($('#ss-ret', root).value),
+            daily_channel_task_cap: Number($('#ss-cap', root).value),
+            require_campaign_approval: $('#ss-approve', root).checked,
+            stars_packages: $('#ss-pkgs', root).value,
+          },
+        });
+        toast('Stars marketplace settings saved');
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+  }
+
   // ── Router ─────────────────────────────────────────────────────────────────
   async function renderRoute() {
     const hash = location.hash || '#/dashboard';
@@ -2686,6 +3254,9 @@
       else if (route === 'broadcast') await renderBroadcast(root);
       else if (route === 'promos') await renderPromos(root);
       else if (route === 'tasks') await renderTasks(root);
+      else if (route === 'campaigns') await renderCampaigns(root);
+      else if (route === 'stars-orders') await renderStarsOrders(root);
+      else if (route === 'stars-settings') await renderStarsSettings(root);
       else if (route === 'reports') await renderReports(root);
       else if (route === 'settings') await renderSettings(root);
       else if (route === 'content') await renderContent(root);

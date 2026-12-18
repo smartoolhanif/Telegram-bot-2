@@ -7,7 +7,7 @@
     "dev": "node server.js",
     "start": "node server.js",
     "build": "node --check server.js",
-    "lint": "node --check server.js admin/auth.js admin/routes.js miniapp/routes.js bot/index.js bot/handlers.js bot/keyboards.js bot/referral.js database/db.js services/audit.js services/backup.js services/broadcast.js services/gamification.js services/ledger.js services/money.js services/promos.js services/secrets.js services/settings.js services/totp.js services/withdrawals.js public/js/app.js public/miniapp/app.js scripts/test-logic.js scripts/reset-password.js scripts/reset-2fa.js",
+    "lint": "node --check server.js admin/auth.js admin/routes.js miniapp/routes.js bot/index.js bot/handlers.js bot/keyboards.js bot/referral.js database/db.js services/audit.js services/backup.js services/broadcast.js services/channelCheck.js services/gamification.js services/ledger.js services/money.js services/promos.js services/secrets.js services/settings.js services/stars.js services/totp.js services/withdrawals.js public/js/app.js public/miniapp/app.js scripts/test-logic.js scripts/reset-password.js scripts/reset-2fa.js",
     "test": "node scripts/test-logic.js",
     "reset-password": "node scripts/reset-password.js"
   },

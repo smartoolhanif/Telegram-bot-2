@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS users (
   state TEXT,
   state_data TEXT,
   last_membership_check INTEGER NOT NULL DEFAULT 0,
+  is_flagged INTEGER NOT NULL DEFAULT 0,
+  flag_reason TEXT,
   created_at INTEGER NOT NULL,
   last_active_at INTEGER NOT NULL,
   CHECK (referred_by IS NULL OR referred_by <> id)
@@ -44,6 +46,7 @@ CREATE TABLE IF NOT EXISTS referrals (
   reward_units INTEGER NOT NULL DEFAULT 0,
   commission_units INTEGER NOT NULL DEFAULT 0,
   upline_id INTEGER REFERENCES users(id),
+  rejection_reason TEXT,
   created_at INTEGER NOT NULL,
   completed_at INTEGER,
   CHECK (referrer_id <> referred_id)
@@ -60,6 +63,7 @@ CREATE TABLE IF NOT EXISTS wallets (
   total_earned_units INTEGER NOT NULL DEFAULT 0,
   total_commission_units INTEGER NOT NULL DEFAULT 0,
   total_withdrawn_units INTEGER NOT NULL DEFAULT 0,
+  debt_units INTEGER NOT NULL DEFAULT 0 CHECK (debt_units >= 0),
   updated_at INTEGER NOT NULL
 );
 
@@ -75,7 +79,9 @@ CREATE TABLE IF NOT EXISTS transactions (
     'admin_debit',
     'daily_bonus',
     'task_reward',
-    'rank_bonus'
+    'rank_bonus',
+    'channel_task_reward',
+    'channel_task_clawback'
   )),
   amount_units INTEGER NOT NULL,
   balance_after_units INTEGER NOT NULL,
@@ -238,3 +244,105 @@ CREATE TABLE IF NOT EXISTS daily_claims (
 );
 
 CREATE INDEX IF NOT EXISTS idx_daily_claims_user ON daily_claims(user_id, claim_date DESC);
+
+CREATE TABLE IF NOT EXISTS referral_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  event TEXT NOT NULL,
+  reason TEXT,
+  user_id INTEGER,
+  referrer_id INTEGER,
+  ref_code TEXT,
+  payload TEXT,
+  source TEXT,
+  details TEXT,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_referral_logs_created ON referral_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_referral_logs_reason ON referral_logs(reason, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_referral_logs_user ON referral_logs(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS stars_orders (
+  order_id TEXT PRIMARY KEY,
+  owner_user_id INTEGER NOT NULL REFERENCES users(id),
+  channel_id TEXT NOT NULL,
+  channel_username TEXT,
+  channel_title TEXT,
+  channel_invite_url TEXT,
+  target_joins INTEGER NOT NULL CHECK (target_joins > 0),
+  stars_amount INTEGER NOT NULL CHECK (stars_amount > 0),
+  reward_units_per_join INTEGER NOT NULL CHECK (reward_units_per_join >= 0),
+  package_label TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN (
+    'pending',
+    'paid',
+    'paid_needs_attention',
+    'refunded',
+    'failed',
+    'cancelled'
+  )),
+  telegram_payment_charge_id TEXT UNIQUE,
+  provider_payment_charge_id TEXT,
+  campaign_id INTEGER,
+  error_note TEXT,
+  created_at INTEGER NOT NULL,
+  paid_at INTEGER,
+  refunded_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_stars_orders_owner ON stars_orders(owner_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_stars_orders_status ON stars_orders(status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS campaigns (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id TEXT UNIQUE REFERENCES stars_orders(order_id),
+  owner_user_id INTEGER NOT NULL REFERENCES users(id),
+  channel_id TEXT NOT NULL,
+  channel_username TEXT,
+  channel_title TEXT,
+  channel_invite_url TEXT,
+  target_joins INTEGER NOT NULL CHECK (target_joins > 0),
+  delivered_joins INTEGER NOT NULL DEFAULT 0 CHECK (delivered_joins >= 0),
+  replacement_slots INTEGER NOT NULL DEFAULT 0 CHECK (replacement_slots >= 0),
+  stars_paid INTEGER NOT NULL DEFAULT 0,
+  reward_units_per_join INTEGER NOT NULL CHECK (reward_units_per_join >= 0),
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN (
+    'pending_review',
+    'active',
+    'paused',
+    'completed',
+    'cancelled',
+    'rejected',
+    'flagged'
+  )),
+  flagged_reason TEXT,
+  admin_note TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  completed_at INTEGER
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_campaigns_active_channel
+  ON campaigns(channel_id)
+  WHERE status IN ('pending_review', 'active', 'paused');
+CREATE INDEX IF NOT EXISTS idx_campaigns_status ON campaigns(status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_campaigns_owner ON campaigns(owner_user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS campaign_joins (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL,
+  reward_units INTEGER NOT NULL DEFAULT 0,
+  debt_units INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'joined' CHECK (status IN ('joined', 'left', 'reversed')),
+  verified_at INTEGER NOT NULL,
+  retention_checked_at INTEGER,
+  left_at INTEGER,
+  note TEXT,
+  UNIQUE(user_id, channel_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_campaign_joins_campaign ON campaign_joins(campaign_id, status);
+CREATE INDEX IF NOT EXISTS idx_campaign_joins_retention ON campaign_joins(status, retention_checked_at, verified_at);
+

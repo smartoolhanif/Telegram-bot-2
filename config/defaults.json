@@ -28,7 +28,20 @@
     "rank_silver_bonus": "250",
     "rank_gold_min": "100",
     "rank_gold_bonus": "500",
-    "miniapp_url": ""
+    "miniapp_url": "",
+    "default_referrer_user_id": "",
+    "require_verified_referrer": "false",
+    "required_channels_json": "[]",
+    "stars_enabled": "true",
+    "stars_per_join": "2",
+    "reward_coins_per_join": "20",
+    "min_users": "20",
+    "max_users": "10000",
+    "stars_packages": "[{\"joins\":100,\"discount_pct\":0},{\"joins\":500,\"discount_pct\":5},{\"joins\":1000,\"discount_pct\":10},{\"joins\":5000,\"discount_pct\":15}]",
+    "require_campaign_approval": "false",
+    "retention_days": "3",
+    "daily_channel_task_cap": "20",
+    "stars_to_taka_estimate": "1.8"
   },
   "texts": {
     "text_welcome": "👋 <b>Welcome, {first_name}!</b>\n\nEarn <b>{reward} 🪙 ({reward_bdt})</b> for every friend you refer, plus a <b>{commission}% lifetime commission</b> on their referral rewards.\n\nTo get started, join our official channel below and tap <b>I Have Joined – Recheck</b>.",
@@ -55,7 +68,9 @@
     "text_help_min_withdrawal": "📏 <b>Minimum Withdrawal Requirements</b>\n\n• <b>Minimum:</b> ৳{min_withdrawal} ({min_withdrawal_coins} 🪙)\n• <b>Maximum:</b> ৳{max_withdrawal} per request\n• <b>Conversion Rate:</b> {coins_per_taka} 🪙 = ৳1\n• A valid bKash, Nagad, or Rocket number must be saved in your Wallet.",
     "text_help_contact_support": "💬 <b>Contact Support</b>\n\nNeed help with a referral or withdrawal? Reach out to our support team ({support}) using the button below.",
     "text_maintenance": "🛠️ <b>Bot Under Maintenance</b>\n\nWe are currently performing scheduled maintenance. Please try again shortly.",
-    "text_blocked": "🚫 <b>Account Blocked</b>\n\nYour account has been restricted by an administrator. Contact {support} if you believe this is a mistake."
+    "text_blocked": "🚫 <b>Account Blocked</b>\n\nYour account has been restricted by an administrator. Contact {support} if you believe this is a mistake.",
+    "text_promote_intro": "📣 <b>Promote Your Channel with Telegram Stars</b>\n\nGet real members for your public channel or group! Add {bot_username} as an admin to your channel, choose a package, and pay securely with Telegram Stars (⭐).",
+    "text_channel_tasks_intro": "📢 <b>Sponsored Channel Tasks</b>\n\nJoin the promoted channels below and tap <b>Verify &amp; Claim</b> to earn instant coins. Stay joined for at least <b>{retention_days} day(s)</b> or your reward may be reversed."
   },
   "texts_bn": {
     "text_welcome": "👋 <b>স্বাগতম, {first_name}!</b>\n\nপ্রতিটি সফল রেফারের জন্য <b>{reward} 🪙 ({reward_bdt})</b> এবং তাদের রেফারেল আয়ের উপর <b>{commission}% লাইফটাইম কমিশন</b> অর্জন করুন।\n\nশুরু করতে নিচের অফিসিয়াল চ্যানেলে যোগ দিন এবং <b>I Have Joined – Recheck</b> বাটনে ট্যাপ করুন।",
@@ -82,6 +97,8 @@
     "text_help_min_withdrawal": "📏 <b>সর্বনিম্ন উত্তোলনের নিয়ম</b>\n\n• <b>সর্বনিম্ন:</b> ৳{min_withdrawal} ({min_withdrawal_coins} 🪙)\n• <b>সর্বোচ্চ:</b> প্রতিবার ৳{max_withdrawal}\n• <b>কনভার্সন রেট:</b> {coins_per_taka} 🪙 = ৳১\n• ওয়ালেটে একটি সঠিক bKash, Nagad বা Rocket নম্বর সেভ থাকতে হবে।",
     "text_help_contact_support": "💬 <b>সাপোর্টে যোগাযোগ</b>\n\nযেকোনো সাহায্যের জন্য নিচের বাটনে ট্যাপ করে সাপোর্ট টিমের ({support}) সাথে যোগাযোগ করুন।",
     "text_maintenance": "🛠️ <b>মেইনটেন্যান্স চলছে</b>\n\nসিস্টেম আপডেটের কাজ চলছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।",
-    "text_blocked": "🚫 <b>অ্যাকাউন্ট ব্লক করা হয়েছে</b>\n\nঅ্যাডমিনিস্ট্রেটর আপনার অ্যাকাউন্টটি সীমিত করেছেন। ভুলবশত হলে {support}-এ যোগাযোগ করুন।"
+    "text_blocked": "🚫 <b>অ্যাকাউন্ট ব্লক করা হয়েছে</b>\n\nঅ্যাডমিনিস্ট্রেটর আপনার অ্যাকাউন্টটি সীমিত করেছেন। ভুলবশত হলে {support}-এ যোগাযোগ করুন।",
+    "text_promote_intro": "📣 <b>Telegram Stars দিয়ে চ্যানেল প্রমোট করুন</b>\n\nআপনার পাবলিক চ্যানেল বা গ্রুপে আসল সদস্য পান! চ্যানেলে {bot_username}-কে এডমিন করুন, প্যাকেজ বেছে নিন এবং Telegram Stars (⭐) দিয়ে পেমেন্ট করুন।",
+    "text_channel_tasks_intro": "📢 <b>স্পনসর্ড চ্যানেল টাস্ক</b>\n\nনিচের চ্যানেলগুলোতে যোগ দিয়ে <b>যাচাই করে বোনাস নিন</b> ট্যাপ করলে তাৎক্ষণিক কয়েন পাবেন। কমপক্ষে <b>{retention_days} দিন</b> চ্যানেলে থাকুন, নাহলে বোনাস কেটে নেওয়া হতে পারে।"
   }
 }

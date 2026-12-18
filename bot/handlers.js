@@ -7,6 +7,8 @@ const {
   getNumericSetting,
   getBoolSetting,
   getSupportUrl,
+  getRequiredChannels,
+  getStarsPackages,
   renderTemplate,
   escapeHtml,
 } = require('../services/settings');
@@ -30,6 +32,7 @@ const {
   getUserWithdrawals,
 } = require('../services/withdrawals');
 const {
+  extractStartPayloadFromContext,
   registerOrTouchUser,
   completeOnboardingAndReward,
   getUserReferralStats,
@@ -43,6 +46,18 @@ const {
   claimTaskReward,
   maskDisplayName,
 } = require('../services/gamification');
+const { explainChannelError, verifyUserChannels } = require('../services/channelCheck');
+const {
+  calculateStarsPrice,
+  verifyChannelForPromotion,
+  createStarsOrder,
+  validatePreCheckoutQuery,
+  handleSuccessfulPayment,
+  listPromotedChannelTasksForUser,
+  verifyAndClaimChannelCampaign,
+  toggleOwnerCampaignPause,
+  listOwnerCampaignsAndOrders,
+} = require('../services/stars');
 const kb = require('./keyboards');
 
 const HELP_KEY_MAP = {
@@ -78,6 +93,9 @@ const TX_TYPE_LABEL = {
     daily_bonus: '🎁 Daily Bonus',
     task_reward: '📋 Task Reward',
     rank_bonus: '🏅 Rank Bonus',
+    channel_task_reward: '📢 Channel Task Reward',
+    channel_task_clawback: '↩️ Channel Left Clawback',
+    withdrawal_reserve: '🔒 Withdrawal Hold',
     withdrawal_hold: '🔒 Withdrawal Hold',
     withdrawal_refund: '↩️ Withdrawal Refund',
     admin_credit: '➕ Admin Credit',
@@ -89,6 +107,9 @@ const TX_TYPE_LABEL = {
     daily_bonus: '🎁 দৈনিক বোনাস',
     task_reward: '📋 টাস্ক বোনাস',
     rank_bonus: '🏅 র‍্যাংক বোনাস',
+    channel_task_reward: '📢 চ্যানেল টাস্ক বোনাস',
+    channel_task_clawback: '↩️ চ্যানেল ত্যাগে কর্তন',
+    withdrawal_reserve: '🔒 উত্তোলন রিজার্ভ',
     withdrawal_hold: '🔒 উত্তোলন রিজার্ভ',
     withdrawal_refund: '↩️ উত্তোলন ফেরত',
     admin_credit: '➕ এডমিন ক্রেডিট',
@@ -201,75 +222,35 @@ function clearUserState(userId) {
   setUserState(userId, null, null);
 }
 
-function explainChannelError(err) {
-  const msg = err?.response?.description || err?.message || 'Unknown error';
-  if (msg.toLowerCase().includes('member list is inaccessible')) {
-    return 'Bot is not an administrator of the channel. Go to Channel → Administrators → Add Admin → choose your bot → Save.';
-  }
-  if (msg.toLowerCase().includes('chat not found')) {
-    return 'Channel not found. Check the channel link or private Channel ID (-100...).';
-  }
-  return msg;
-}
-
 async function checkChannelMembership(ctx, user, botManager, force = false) {
-  const channelId = getSetting('channel_username', '').trim();
-  if (!channelId) {
-    return { ok: true, joined: true };
-  }
-
-  const recheckMinutes = getNumericSetting('membership_recheck_minutes', 10);
-  const now = Date.now();
-
-  if (
-    !force &&
-    user.is_verified === 1 &&
-    recheckMinutes > 0 &&
-    now - Number(user.last_membership_check || 0) < recheckMinutes * 60 * 1000
-  ) {
-    return { ok: true, joined: true };
-  }
-
-  try {
-    const member = await ctx.telegram.getChatMember(channelId, user.id);
-    if (botManager) botManager.setChannelStatus(true, null);
-
-    const status = member?.status;
-    const joined =
-      status === 'creator' ||
-      status === 'administrator' ||
-      status === 'member' ||
-      (status === 'restricted' && member?.is_member === true);
-
-    const db = getDb();
-    db.prepare(`UPDATE users SET last_membership_check = ?, is_verified = ? WHERE id = ?`).run(
-      now,
-      joined ? 1 : 0,
-      user.id
-    );
-
-    return { ok: true, joined };
-  } catch (err) {
-    const reason = explainChannelError(err);
-    if (botManager) botManager.setChannelStatus(false, reason);
-    return { ok: false, joined: false, error: reason };
-  }
+  return verifyUserChannels({
+    user,
+    telegram: ctx.telegram,
+    botManager,
+    force,
+  });
 }
 
-async function showJoinScreen(ctx, user, { isError = false, forceNew = false } = {}) {
+async function showJoinScreen(ctx, user, { isError = false, forceNew = false, unjoinedChannels = null } = {}) {
   const lang = userLang(user);
-  const inviteUrl = getSetting('channel_invite_url', '');
+  const allChannels = getRequiredChannels();
+  const missing = unjoinedChannels && unjoinedChannels.length > 0 ? unjoinedChannels : allChannels;
   const key = isError ? 'text_not_joined' : 'text_subscription_instructions';
-  const text = renderTemplate(key, { first_name: user.first_name }, lang);
-  await sendOrEdit(ctx, text, kb.joinChannelKeyboard(inviteUrl, lang), { forceNew });
+  let text = renderTemplate(key, { first_name: user.first_name }, lang);
+  if (missing.length > 1) {
+    const listLines = missing.map((ch, idx) => `${idx + 1}. ${escapeHtml(ch.label || ch.chat_id)}`);
+    text += `\n\n<b>${t(lang, 'Required Channels:', 'প্রয়োজনীয় চ্যানেলসমূহ:')}</b>\n${listLines.join('\n')}`;
+  }
+  await sendOrEdit(ctx, text, kb.joinChannelsKeyboard(missing, lang), { forceNew });
 }
 
 async function showMainMenu(ctx, user, { forceNew = false } = {}) {
   clearUserState(user.id);
   const lang = userLang(user);
   const miniappUrl = getSetting('miniapp_url', '');
+  const starsEnabled = getBoolSetting('stars_enabled', true);
   const text = renderTemplate('text_main_menu', { first_name: user.first_name }, lang);
-  await sendOrEdit(ctx, text, kb.mainMenuKeyboard({ lang, miniappUrl }), { forceNew });
+  await sendOrEdit(ctx, text, kb.mainMenuKeyboard({ lang, miniappUrl, starsEnabled }), { forceNew });
 }
 
 async function showReferScreen(ctx, user) {
@@ -317,8 +298,8 @@ async function showReferScreen(ctx, user) {
     t(lang, `• Direct Referrals: <b>${stats.totalDirect}</b>`, `• সরাসরি রেফারেল: <b>${stats.totalDirect}</b>`),
     t(
       lang,
-      `• Successful: <b>${stats.successful}</b> (⏳ Pending: ${stats.pending})`,
-      `• সফল: <b>${stats.successful}</b> (⏳ অপেক্ষমাণ: ${stats.pending})`
+      `• Confirmed (Verified): <b>${stats.successful}</b> · ⏳ Pending: <b>${stats.pending}</b>`,
+      `• নিশ্চিত (ভেরিফায়েড): <b>${stats.successful}</b> · ⏳ অপেক্ষমাণ: <b>${stats.pending}</b>`
     ),
     t(
       lang,
@@ -729,11 +710,19 @@ async function showMyReferralsScreen(ctx, user, page = 1) {
     )
     .all(user.id, limit, offset);
 
+  const stats = getUserReferralStats(user.id);
   const lines = [
     t(
       lang,
       `👥 <b>My Referrals (${total})</b> · Page ${safePage}/${totalPages}`,
       `👥 <b>আমার রেফারেল (${total})</b> · পৃষ্ঠা ${safePage}/${totalPages}`
+    ),
+    t(
+      lang,
+      `✅ Confirmed: <b>${stats.successful}</b> · ⏳ Pending: <b>${stats.pending}</b>` +
+        (stats.rejected > 0 ? ` · ❌ Rejected: <b>${stats.rejected}</b>` : ''),
+      `✅ নিশ্চিত: <b>${stats.successful}</b> · ⏳ অপেক্ষমাণ: <b>${stats.pending}</b>` +
+        (stats.rejected > 0 ? ` · ❌ বাতিল: <b>${stats.rejected}</b>` : '')
     ),
     ``,
   ];
@@ -921,6 +910,223 @@ async function showLanguageScreen(ctx, user, { forceNew = false } = {}) {
   );
 }
 
+async function showChannelTasksListScreen(ctx, user) {
+  const lang = userLang(user);
+  const campaigns = listPromotedChannelTasksForUser(user.id);
+  const intro = renderTemplate('text_channel_tasks_intro', { first_name: user.first_name }, lang);
+  const lines = [intro, ''];
+
+  if (campaigns.length === 0) {
+    lines.push(
+      t(
+        lang,
+        'No promoted channel tasks are available right now. Check back soon!',
+        'এই মুহূর্তে কোনো প্রমোটেড চ্যানেল টাস্ক নেই। পরে আবার দেখুন!'
+      )
+    );
+  } else {
+    for (const c of campaigns) {
+      const statusStr = c.completed
+        ? t(lang, '✅ Claimed', '✅ সংগৃহীত')
+        : t(
+            lang,
+            `+${c.reward_coins_formatted} 🪙 (${c.remaining_joins} spots left)`,
+            `+${c.reward_coins_formatted} 🪙 (${c.remaining_joins}টি বাকি)`
+          );
+      lines.push(`• <b>${escapeHtml(c.channel_title)}</b> — ${statusStr}`);
+    }
+  }
+
+  await sendOrEdit(ctx, lines.join('\n'), kb.channelTasksListKeyboard(campaigns, lang));
+}
+
+async function showChannelTaskDetailScreen(ctx, user, campaignId) {
+  const lang = userLang(user);
+  const campaigns = listPromotedChannelTasksForUser(user.id);
+  const camp = campaigns.find((c) => c.id === Number(campaignId));
+  if (!camp) {
+    await showChannelTasksListScreen(ctx, user);
+    return;
+  }
+
+  const retentionDays = getNumericSetting('retention_days', 3);
+  const lines = [
+    `📢 <b>${escapeHtml(camp.channel_title)}</b>`,
+    camp.channel_username ? `${escapeHtml(camp.channel_username)}` : '',
+    '',
+    t(lang, `• Reward: <b>+${camp.reward_coins_formatted} 🪙</b>`, `• পুরস্কার: <b>+${camp.reward_coins_formatted} 🪙</b>`),
+    t(
+      lang,
+      `• Progress: <b>${camp.delivered_joins}/${camp.target_joins}</b> joined`,
+      `• অগ্রগতি: <b>${camp.delivered_joins}/${camp.target_joins}</b> জন যোগ দিয়েছে`
+    ),
+    t(
+      lang,
+      `• Retention Rule: Stay joined for at least <b>${retentionDays} day(s)</b>.`,
+      `• নিয়ম: কমপক্ষে <b>${retentionDays} দিন</b> চ্যানেলে থাকতে হবে।`
+    ),
+    '',
+    camp.completed
+      ? t(lang, '✅ You have already earned the reward for this channel.', '✅ আপনি ইতিমধ্যেই এই চ্যানেল থেকে বোনাস নিয়েছেন।')
+      : t(lang, '1. Tap <b>📢 Join Channel</b>\n2. Tap <b>✅ Verify &amp; Claim Reward</b>', '১. <b>📢 চ্যানেলে যোগ দিন</b> ট্যাপ করুন\n২. <b>✅ যাচাই করে বোনাস নিন</b> ট্যাপ করুন'),
+  ].filter(Boolean);
+
+  await sendOrEdit(ctx, lines.join('\n'), kb.channelTaskDetailKeyboard(camp, lang));
+}
+
+async function handleChannelTaskClaim(ctx, user, campaignId) {
+  const lang = userLang(user);
+  try {
+    const res = await verifyAndClaimChannelCampaign({
+      userId: user.id,
+      campaignId,
+      telegram: ctx.telegram,
+      botManager: ctx.state.botManager,
+    });
+    if (res.alreadyCompleted) {
+      await sendOrEdit(
+        ctx,
+        t(lang, '✅ You already claimed the reward for this channel.', '✅ আপনি ইতিমধ্যেই এই চ্যানেলের পুরস্কার নিয়েছেন।'),
+        kb.channelTaskDetailKeyboard({ ...res.campaign, completed: true }, lang)
+      );
+      return;
+    }
+
+    await sendOrEdit(
+      ctx,
+      t(
+        lang,
+        `🎉 <b>Channel Joined &amp; Verified!</b>\n\n<b>${escapeHtml(res.campaign.channel_title || res.campaign.channel_username)}</b>\nReward credited: <b>+${formatCoins(res.rewardUnits)} 🪙</b>`,
+        `🎉 <b>চ্যানেল যাচাই সম্পন্ন!</b>\n\n<b>${escapeHtml(res.campaign.channel_title || res.campaign.channel_username)}</b>\nবোনাস যুক্ত হয়েছে: <b>+${formatCoins(res.rewardUnits)} 🪙</b>`
+      ),
+      kb.channelTaskDetailKeyboard({ ...res.campaign, completed: true }, lang)
+    );
+  } catch (err) {
+    const campaigns = listPromotedChannelTasksForUser(user.id);
+    const camp = campaigns.find((c) => c.id === Number(campaignId));
+    const replyMarkup = camp
+      ? kb.channelTaskDetailKeyboard(camp, lang)
+      : kb.channelTasksListKeyboard(campaigns, lang);
+    await sendOrEdit(ctx, `❌ ${escapeHtml(err.message)}`, replyMarkup);
+  }
+}
+
+async function showPromoteMenuScreen(ctx, user) {
+  clearUserState(user.id);
+  const lang = userLang(user);
+  if (!getBoolSetting('stars_enabled', true)) {
+    await sendOrEdit(
+      ctx,
+      t(lang, '📣 Channel promotion is currently disabled.', '📣 চ্যানেল প্রমোশন বর্তমানে বন্ধ আছে।'),
+      kb.cancelInputKeyboard('menu:main', lang)
+    );
+    return;
+  }
+  const intro = renderTemplate('text_promote_intro', { first_name: user.first_name }, lang);
+  const starsPerJoin = getNumericSetting('stars_per_join', 2);
+  const minUsers = getNumericSetting('min_users', 20);
+  const maxUsers = getNumericSetting('max_users', 10000);
+  const text = `${intro}\n\n${t(
+    lang,
+    `• Rate: <b>${starsPerJoin} ⭐ / join</b>\n• Range: <b>${minUsers} – ${maxUsers} joins</b>`,
+    `• রেট: <b>প্রতি জয়েনে ${starsPerJoin} ⭐</b>\n• সীমা: <b>${minUsers} – ${maxUsers} জন</b>`
+  )}`;
+  await sendOrEdit(ctx, text, kb.promoteMenuKeyboard(lang));
+}
+
+async function showPromotePackagesScreen(ctx, user, channelInfo, { forceNew = false } = {}) {
+  const lang = userLang(user);
+  const packages = getStarsPackages();
+  const minUsers = getNumericSetting('min_users', 20);
+  const maxUsers = getNumericSetting('max_users', 10000);
+  const starsPerJoin = getNumericSetting('stars_per_join', 2);
+
+  setUserState(user.id, 'promo_choose_package', { channelInfo });
+
+  const lines = [
+    t(lang, `📣 <b>Channel Verified!</b>`, `📣 <b>চ্যানেল ভেরিফায়েড!</b>`),
+    `• ${escapeHtml(channelInfo.channelTitle)} (${escapeHtml(channelInfo.channelUsername || channelInfo.channelId)})`,
+    '',
+    t(lang, 'Choose a member package or enter a custom number of joins:', 'একটি প্যাকেজ বেছে নিন অথবা কাস্টম সংখ্যা লিখুন:'),
+  ];
+  await sendOrEdit(
+    ctx,
+    lines.join('\n'),
+    kb.promotePackagesKeyboard(packages, minUsers, maxUsers, starsPerJoin, lang),
+    { forceNew }
+  );
+}
+
+async function showPromoteSummaryScreen(ctx, user, channelInfo, targetJoins, { forceNew = false } = {}) {
+  const lang = userLang(user);
+  let price;
+  try {
+    price = calculateStarsPrice(targetJoins);
+  } catch (err) {
+    await sendOrEdit(ctx, `❌ ${escapeHtml(err.message)}`, kb.cancelInputKeyboard('menu:promote', lang), {
+      forceNew,
+    });
+    return;
+  }
+
+  const token = crypto.randomBytes(6).toString('hex');
+  setUserState(user.id, 'promo_confirm_order', {
+    token,
+    channelInfo,
+    targetJoins: price.targetJoins,
+    expiresAt: Date.now() + 15 * 60 * 1000,
+  });
+
+  const lines = [
+    t(lang, `⭐ <b>Confirm Promotion Order</b>`, `⭐ <b>প্রমোশন অর্ডার নিশ্চিত করুন</b>`),
+    '',
+    t(
+      lang,
+      `• Channel: <b>${escapeHtml(channelInfo.channelTitle)}</b> (${escapeHtml(channelInfo.channelUsername || channelInfo.channelId)})`,
+      `• চ্যানেল: <b>${escapeHtml(channelInfo.channelTitle)}</b> (${escapeHtml(channelInfo.channelUsername || channelInfo.channelId)})`
+    ),
+    t(lang, `• Target Joins: <b>${price.targetJoins}</b>`, `• লক্ষ্য সদস্য: <b>${price.targetJoins}</b>`),
+    t(lang, `• Package: <b>${escapeHtml(price.packageLabel)}</b>`, `• প্যাকেজ: <b>${escapeHtml(price.packageLabel)}</b>`),
+    t(lang, `• Price: <b>${price.starsAmount} ⭐ (Telegram Stars)</b>`, `• মূল্য: <b>${price.starsAmount} ⭐ (Telegram Stars)</b>`),
+    '',
+    t(
+      lang,
+      'Note: Once a campaign begins, it cannot be cancelled, only paused or resumed.',
+      'বিঃদ্রঃ ক্যাম্পেইন শুরু হলে বাতিল করা যাবে না, তবে পজ/রিজিউম করা যাবে।'
+    ),
+  ];
+
+  await sendOrEdit(ctx, lines.join('\n'), kb.promoteConfirmKeyboard(token, price.starsAmount, lang), {
+    forceNew,
+  });
+}
+
+async function showMyCampaignsScreen(ctx, user) {
+  const lang = userLang(user);
+  const { campaigns } = listOwnerCampaignsAndOrders(user.id);
+  const lines = [t(lang, `📊 <b>My Promotion Campaigns</b>`, `📊 <b>আমার প্রমোশন ক্যাম্পেইন</b>`), ''];
+
+  if (campaigns.length === 0) {
+    lines.push(
+      t(
+        lang,
+        'You have not created any promotion campaigns yet.',
+        'আপনি এখনও কোনো প্রমোশন ক্যাম্পেইন তৈরি করেননি।'
+      )
+    );
+  } else {
+    for (const c of campaigns) {
+      const name = c.channel_username || c.channel_title || c.channel_id;
+      lines.push(
+        `#${c.id} · <b>${escapeHtml(name)}</b> · ${c.status.toUpperCase()}\n   Progress: <b>${c.delivered_joins}/${c.target_joins}</b> · Paid: <b>${c.stars_paid} ⭐</b>` +
+          (c.replacement_slots > 0 ? ` · Replacements: ${c.replacement_slots}` : '')
+      );
+    }
+  }
+
+  await sendOrEdit(ctx, lines.join('\n'), kb.myCampaignsKeyboard(campaigns, lang));
+}
+
 async function handleRewardNotifications(telegram, rewardResult) {
   if (!rewardResult || !rewardResult.rewarded) return;
   const refLang = rewardResult.referrerLang === 'bn' ? 'bn' : 'en';
@@ -982,15 +1188,31 @@ async function handleRewardNotifications(telegram, rewardResult) {
 }
 
 function registerBotHandlers(bot, botManager) {
-  // Private chats only + maintenance / blocked guard
+  // Handle Telegram Stars pre_checkout_query & private chats + maintenance / blocked guard
   bot.use(async (ctx, next) => {
+    ctx.state.botManager = botManager;
+    if (ctx.updateType === 'pre_checkout_query' || ctx.preCheckoutQuery) {
+      if (!getBoolSetting('bot_enabled', true)) {
+        await ctx.answerPreCheckoutQuery(false, 'Bot is temporarily under maintenance.').catch(() => {});
+        return;
+      }
+      if (ctx.from) {
+        const u = getDb().prepare(`SELECT is_blocked FROM users WHERE id = ?`).get(Number(ctx.from.id));
+        if (u && u.is_blocked) {
+          await ctx.answerPreCheckoutQuery(false, 'Your account is restricted.').catch(() => {});
+          return;
+        }
+      }
+      return next();
+    }
+
     if (!ctx.chat || ctx.chat.type !== 'private') {
       return;
     }
     if (!ctx.from) return;
 
-    const payload = ctx.startPayload || '';
-    const { user } = registerOrTouchUser(ctx.from, payload);
+    const payload = extractStartPayloadFromContext(ctx);
+    const { user } = registerOrTouchUser(ctx.from, payload, 'bot');
     ctx.state.dbUser = user;
     const lang = userLang(user);
 
@@ -1015,6 +1237,71 @@ function registerBotHandlers(bot, botManager) {
     return next();
   });
 
+  bot.on('pre_checkout_query', async (ctx) => {
+    const q = ctx.preCheckoutQuery;
+    if (!q) return;
+    try {
+      const result = validatePreCheckoutQuery({
+        fromUserId: q.from.id,
+        payloadRaw: q.invoice_payload,
+        currency: q.currency,
+        totalAmount: q.total_amount,
+      });
+      if (!result.ok) {
+        await ctx.answerPreCheckoutQuery(false, result.errorMessage || 'Order validation failed.');
+        return;
+      }
+      await ctx.answerPreCheckoutQuery(true);
+    } catch (err) {
+      await ctx.answerPreCheckoutQuery(false, err.message || 'Unable to verify payment order.');
+    }
+  });
+
+  bot.on('successful_payment', async (ctx) => {
+    const user = ctx.state.dbUser || getDb().prepare(`SELECT * FROM users WHERE id = ?`).get(ctx.from.id);
+    if (!user) return;
+    const lang = userLang(user);
+    const payment = ctx.message?.successful_payment;
+    if (!payment) return;
+
+    try {
+      const res = handleSuccessfulPayment({
+        fromUserId: user.id,
+        payment,
+      });
+      if (res.needsAttention) {
+        await ctx.reply(
+          t(
+            lang,
+            `⚠️ <b>Payment Received (Needs Admin Review)</b>\n\nOrder: <code>${escapeHtml(res.order.order_id)}</code>\nWe recorded your ${res.order.stars_amount} ⭐ payment, but campaign activation requires admin verification. Support has been alerted.`,
+            `⚠️ <b>পেমেন্ট গৃহীত হয়েছে (এডমিন রিভিউ প্রয়োজন)</b>\n\nঅর্ডার: <code>${escapeHtml(res.order.order_id)}</code>\nআপনার ${res.order.stars_amount} ⭐ পেমেন্ট রেকর্ড হয়েছে, কিন্তু ক্যাম্পেইন অ্যাক্টিভেশনের জন্য এডমিন যাচাই প্রয়োজন।`
+          ),
+          { parse_mode: 'HTML', reply_markup: kb.promoteMenuKeyboard(lang) }
+        );
+        return;
+      }
+
+      const camp = res.campaign;
+      const statusText =
+        camp?.status === 'pending_review'
+          ? t(lang, '⏳ Pending Admin Approval', '⏳ এডমিন অনুমোদনের অপেক্ষায়')
+          : t(lang, '🟢 Active Now!', '🟢 এখনই সক্রিয়!');
+
+      await ctx.reply(
+        t(
+          lang,
+          `🎉 <b>Telegram Stars Payment Confirmed!</b>\n\n• Order: <code>${escapeHtml(res.order.order_id)}</code>\n• Channel: <b>${escapeHtml(camp?.channel_title || camp?.channel_username || res.order.channel_id)}</b>\n• Target Joins: <b>${res.order.target_joins}</b>\n• Stars Paid: <b>${res.order.stars_amount} ⭐</b>\n• Status: ${statusText}`,
+          `🎉 <b>Telegram Stars পেমেন্ট সফল হয়েছে!</b>\n\n• অর্ডার: <code>${escapeHtml(res.order.order_id)}</code>\n• চ্যানেল: <b>${escapeHtml(camp?.channel_title || camp?.channel_username || res.order.channel_id)}</b>\n• লক্ষ্য সদস্য: <b>${res.order.target_joins}</b>\n• পেমেন্ট: <b>${res.order.stars_amount} ⭐</b>\n• অবস্থা: ${statusText}`
+        ),
+        { parse_mode: 'HTML', reply_markup: kb.promoteMenuKeyboard(lang) }
+      );
+    } catch (err) {
+      await ctx.reply(`⚠️ Payment received, error recording order: ${escapeHtml(err.message)}`, {
+        parse_mode: 'HTML',
+      });
+    }
+  });
+
   bot.start(async (ctx) => {
     const user = ctx.state.dbUser;
     const lang = userLang(user);
@@ -1031,21 +1318,21 @@ function registerBotHandlers(bot, botManager) {
         ctx,
         t(
           lang,
-          '⚠️ We could not verify your subscription right now. Please try again shortly.',
-          '⚠️ এই মুহূর্তে আপনার সাবস্ক্রিপশন যাচাই করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।'
+          '⚠️ We could not verify your channel subscription right now. Please try again shortly.',
+          '⚠️ এই মুহূর্তে আপনার চ্যানেল সাবস্ক্রিপশন যাচাই করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।'
         ),
-        kb.joinChannelKeyboard(getSetting('channel_invite_url', ''), lang),
+        kb.joinChannelsKeyboard(getRequiredChannels(), lang),
         { forceNew: true }
       );
       return;
     }
 
     if (!check.joined) {
-      await showJoinScreen(ctx, user, { isError: false, forceNew: true });
+      await showJoinScreen(ctx, user, { isError: false, forceNew: true, unjoinedChannels: check.unjoined });
       return;
     }
 
-    const rewardResult = completeOnboardingAndReward(user.id);
+    const rewardResult = completeOnboardingAndReward(user.id, { channelsVerified: true });
     await handleRewardNotifications(ctx.telegram, rewardResult);
     await showMainMenu(ctx, user, { forceNew: true });
   });
@@ -1060,7 +1347,7 @@ function registerBotHandlers(bot, botManager) {
     const data = ctx.callbackQuery?.data || '';
     await ctx.answerCbQuery().catch(() => {});
 
-    if (!/^[a-z0-9:_-]{1,40}$/.test(data)) {
+    if (!/^[a-z0-9:_-]{1,48}$/.test(data)) {
       return;
     }
 
@@ -1068,7 +1355,7 @@ function registerBotHandlers(bot, botManager) {
     if (!user) return;
     const lang = userLang(user);
 
-    // Recheck button always forces a fresh check
+    // Recheck button always forces a fresh check across ALL required channels
     if (data === 'recheck') {
       const check = await checkChannelMembership(ctx, user, botManager, true);
       if (!check.ok) {
@@ -1079,15 +1366,15 @@ function registerBotHandlers(bot, botManager) {
             '⚠️ We could not verify your subscription right now. Please try again shortly.',
             '⚠️ এই মুহূর্তে আপনার সাবস্ক্রিপশন যাচাই করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।'
           ),
-          kb.joinChannelKeyboard(getSetting('channel_invite_url', ''), lang)
+          kb.joinChannelsKeyboard(getRequiredChannels(), lang)
         );
         return;
       }
       if (!check.joined) {
-        await showJoinScreen(ctx, user, { isError: true });
+        await showJoinScreen(ctx, user, { isError: true, unjoinedChannels: check.unjoined });
         return;
       }
-      const rewardResult = completeOnboardingAndReward(user.id);
+      const rewardResult = completeOnboardingAndReward(user.id, { channelsVerified: true });
       await handleRewardNotifications(ctx.telegram, rewardResult);
       await showMainMenu(ctx, user);
       return;
@@ -1106,7 +1393,7 @@ function registerBotHandlers(bot, botManager) {
       return;
     }
 
-    // All other actions respect configured recheck interval
+    // All other actions respect configured recheck interval across ALL required channels
     const check = await checkChannelMembership(ctx, user, botManager, false);
     if (!check.ok) {
       await sendOrEdit(
@@ -1116,13 +1403,13 @@ function registerBotHandlers(bot, botManager) {
           '⚠️ We could not verify your subscription right now. Please try again shortly.',
           '⚠️ এই মুহূর্তে আপনার সাবস্ক্রিপশন যাচাই করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।'
         ),
-        kb.joinChannelKeyboard(getSetting('channel_invite_url', ''), lang)
+        kb.joinChannelsKeyboard(getRequiredChannels(), lang)
       );
       return;
     }
     if (!check.joined) {
       clearUserState(user.id);
-      await showJoinScreen(ctx, user, { isError: true });
+      await showJoinScreen(ctx, user, { isError: true, unjoinedChannels: check.unjoined });
       return;
     }
 
@@ -1143,6 +1430,113 @@ function registerBotHandlers(bot, botManager) {
       await showLeaderboardScreen(ctx, user, 'all');
     } else if (data === 'menu:tasks') {
       await showTasksListScreen(ctx, user);
+    } else if (data === 'menu:chtasks') {
+      await showChannelTasksListScreen(ctx, user);
+    } else if (data.startsWith('chtask:view:')) {
+      const id = Number(data.slice('chtask:view:'.length));
+      if (Number.isInteger(id) && id > 0) {
+        await showChannelTaskDetailScreen(ctx, user, id);
+      }
+    } else if (data.startsWith('chtask:claim:')) {
+      const id = Number(data.slice('chtask:claim:'.length));
+      if (Number.isInteger(id) && id > 0) {
+        await handleChannelTaskClaim(ctx, user, id);
+      }
+    } else if (data === 'menu:promote') {
+      await showPromoteMenuScreen(ctx, user);
+    } else if (data === 'promo:new') {
+      if (!getBoolSetting('stars_enabled', true)) {
+        await showPromoteMenuScreen(ctx, user);
+        return;
+      }
+      setUserState(user.id, 'awaiting_promo_channel');
+      await sendOrEdit(
+        ctx,
+        t(
+          lang,
+          `📣 <b>Step 1: Submit Your Channel</b>\n\nMake sure this bot is added as an <b>Administrator</b> in your channel first.\n\nSend your channel <code>@username</code> (e.g. <code>@mychannel</code>) or <b>forward any post</b> from your channel here:`,
+          `📣 <b>ধাপ ১: আপনার চ্যানেল দিন</b>\n\nপ্রথমে আপনার চ্যানেলে এই বটকে <b>অ্যাডমিন</b> হিসেবে যুক্ত করুন।\n\nএবার চ্যানেলের <code>@username</code> পাঠান অথবা চ্যানেল থেকে যেকোনো একটি পোস্ট এখানে <b>ফরোয়ার্ড</b> করুন:`
+        ),
+        kb.cancelInputKeyboard('menu:promote', lang)
+      );
+    } else if (data === 'promo:mine') {
+      await showMyCampaignsScreen(ctx, user);
+    } else if (data.startsWith('promo:toggle:')) {
+      const cid = Number(data.slice('promo:toggle:'.length));
+      try {
+        toggleOwnerCampaignPause({ ownerUserId: user.id, campaignId: cid });
+      } catch (_) {
+        // ignore invalid toggle
+      }
+      await showMyCampaignsScreen(ctx, user);
+    } else if (data.startsWith('promo:pkg:')) {
+      const joins = Number(data.slice('promo:pkg:'.length));
+      let sd = null;
+      try {
+        sd = user.state_data ? JSON.parse(user.state_data) : null;
+      } catch (_) {
+        sd = null;
+      }
+      if (!sd?.channelInfo) {
+        await showPromoteMenuScreen(ctx, user);
+        return;
+      }
+      await showPromoteSummaryScreen(ctx, user, sd.channelInfo, joins);
+    } else if (data === 'promo:custom') {
+      let sd = null;
+      try {
+        sd = user.state_data ? JSON.parse(user.state_data) : null;
+      } catch (_) {
+        sd = null;
+      }
+      if (!sd?.channelInfo) {
+        await showPromoteMenuScreen(ctx, user);
+        return;
+      }
+      const minU = getNumericSetting('min_users', 20);
+      const maxU = getNumericSetting('max_users', 10000);
+      setUserState(user.id, 'awaiting_promo_custom_joins', { channelInfo: sd.channelInfo });
+      await sendOrEdit(
+        ctx,
+        t(
+          lang,
+          `⌨️ <b>Enter Custom Joins</b>\n\nType how many joins you want (between <b>${minU}</b> and <b>${maxU}</b>):`,
+          `⌨️ <b>কাস্টম জয়েন সংখ্যা লিখুন</b>\n\n<b>${minU}</b> থেকে <b>${maxU}</b>-এর মধ্যে সংখ্যা লিখুন:`
+        ),
+        kb.cancelInputKeyboard('menu:promote', lang)
+      );
+    } else if (data.startsWith('promo:pay:')) {
+      const token = data.slice('promo:pay:'.length);
+      let sd = null;
+      try {
+        sd = user.state_data ? JSON.parse(user.state_data) : null;
+      } catch (_) {
+        sd = null;
+      }
+      if (
+        user.state !== 'promo_confirm_order' ||
+        !sd ||
+        sd.token !== token ||
+        Date.now() > Number(sd.expiresAt || 0)
+      ) {
+        await showPromoteMenuScreen(ctx, user);
+        return;
+      }
+      clearUserState(user.id);
+      try {
+        const { invoice } = createStarsOrder({
+          ownerUserId: user.id,
+          channelInfo: sd.channelInfo,
+          targetJoins: sd.targetJoins,
+        });
+        await ctx.replyWithInvoice(invoice);
+      } catch (err) {
+        await sendOrEdit(
+          ctx,
+          `❌ ${escapeHtml(err.message)}`,
+          kb.promoteMenuKeyboard(lang)
+        );
+      }
     } else if (data.startsWith('task:view:')) {
       const id = Number(data.slice('task:view:'.length));
       if (Number.isInteger(id) && id > 0) {
@@ -1167,6 +1561,10 @@ function registerBotHandlers(bot, botManager) {
       clearUserState(user.id);
       if (target === 'menu:withdraw') {
         await showWithdrawScreen(ctx, user);
+      } else if (target === 'menu:promote') {
+        await showPromoteMenuScreen(ctx, user);
+      } else if (target === 'menu:main') {
+        await showMainMenu(ctx, user);
       } else {
         await showWalletScreen(ctx, user);
       }
@@ -1298,7 +1696,8 @@ function registerBotHandlers(bot, botManager) {
     }
   });
 
-  bot.on('text', async (ctx) => {
+  bot.on('message', async (ctx) => {
+    if (ctx.message?.successful_payment) return;
     const user = getDb().prepare(`SELECT * FROM users WHERE id = ?`).get(ctx.state.dbUser.id);
     if (!user) return;
     const lang = userLang(user);
@@ -1312,18 +1711,65 @@ function registerBotHandlers(bot, botManager) {
           '⚠️ We could not verify your subscription right now. Please try again shortly.',
           '⚠️ এই মুহূর্তে আপনার সাবস্ক্রিপশন যাচাই করা যায়নি। কিছুক্ষণ পর আবার চেষ্টা করুন।'
         ),
-        kb.joinChannelKeyboard(getSetting('channel_invite_url', ''), lang),
+        kb.joinChannelsKeyboard(getRequiredChannels(), lang),
         { forceNew: true }
       );
       return;
     }
     if (!check.joined) {
       clearUserState(user.id);
-      await showJoinScreen(ctx, user, { isError: true, forceNew: true });
+      await showJoinScreen(ctx, user, { isError: true, forceNew: true, unjoinedChannels: check.unjoined });
       return;
     }
 
     const input = (ctx.message?.text || '').trim();
+    const forwardedChat =
+      ctx.message?.forward_from_chat ||
+      (ctx.message?.forward_origin?.type === 'channel' ? ctx.message.forward_origin.chat : null);
+
+    if (user.state === 'awaiting_promo_channel') {
+      try {
+        const channelInfo = await verifyChannelForPromotion({
+          ownerUserId: user.id,
+          rawInput: input,
+          forwardedChat,
+          telegram: ctx.telegram,
+        });
+        await showPromotePackagesScreen(ctx, user, channelInfo, { forceNew: true });
+      } catch (err) {
+        await sendOrEdit(
+          ctx,
+          `❌ ${escapeHtml(err.message)}`,
+          kb.cancelInputKeyboard('menu:promote', lang),
+          { forceNew: true }
+        );
+      }
+      return;
+    }
+
+    if (user.state === 'awaiting_promo_custom_joins') {
+      let sd = null;
+      try {
+        sd = user.state_data ? JSON.parse(user.state_data) : null;
+      } catch (_) {
+        sd = null;
+      }
+      if (!sd?.channelInfo) {
+        await showPromoteMenuScreen(ctx, user);
+        return;
+      }
+      if (!/^\d+$/.test(input)) {
+        await sendOrEdit(
+          ctx,
+          t(lang, '❌ Please enter a valid whole number.', '❌ অনুগ্রহ করে একটি সঠিক পূর্ণ সংখ্যা লিখুন।'),
+          kb.cancelInputKeyboard('menu:promote', lang),
+          { forceNew: true }
+        );
+        return;
+      }
+      await showPromoteSummaryScreen(ctx, user, sd.channelInfo, Number(input), { forceNew: true });
+      return;
+    }
 
     if (user.state === 'awaiting_payment_number' || user.state === 'awaiting_upi') {
       let method = 'bkash';

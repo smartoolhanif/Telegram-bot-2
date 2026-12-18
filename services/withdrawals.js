@@ -5,6 +5,7 @@ const { getNumericSetting } = require('./settings');
 const { takaToUnits, formatBdt, formatCoins } = require('./money');
 const { applyLedgerEntry, ensureWallet } = require('./ledger');
 const { logAdminAction } = require('./audit');
+const { assertUserVerifiedForRewardOrWithdrawal } = require('./channelCheck');
 
 const PAYMENT_METHODS = {
   bkash: 'bKash',
@@ -122,6 +123,7 @@ function createWithdrawalRequest({ userId, amountTaka, amountRupees }) {
     if (user.is_blocked) {
       throw new Error('Your account is blocked.');
     }
+    assertUserVerifiedForRewardOrWithdrawal(user);
 
     const payInfo = getUserPaymentInfo(user);
     if (!payInfo.number) {

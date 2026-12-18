@@ -18,6 +18,7 @@
       <h1 id="ma-gate-title">Open Inside Telegram</h1>
       <p id="ma-gate-desc">Please launch this Mini App from your Telegram bot to access your wallet, daily rewards, and referrals.</p>
       <div id="ma-gate-actions" class="ma-gate-actions hidden">
+        <div id="ma-gate-channels" class="ma-stack"></div>
         <a id="ma-join-link" class="ma-btn ma-btn-primary ma-btn-full hidden" href="#" target="_blank" rel="noopener noreferrer">📢 Join Channel</a>
         <button id="ma-recheck-btn" type="button" class="ma-btn ma-btn-secondary ma-btn-full">✅ I Have Joined – Recheck</button>
       </div>
@@ -86,7 +87,8 @@
           </div>
           <div class="ma-stat-box">
             <div class="ma-stat-num" id="ma-stat-success">0</div>
-            <div class="ma-stat-lbl" data-i18n="successful_refs">Verified</div>
+            <div class="ma-stat-lbl" data-i18n="successful_refs">Confirmed</div>
+            <div class="ma-stat-sub" id="ma-stat-pending">0 pending</div>
           </div>
           <div class="ma-stat-box">
             <div class="ma-stat-num" id="ma-stat-comm">0 🪙</div>
@@ -107,6 +109,14 @@
             <button id="ma-copy-ref-btn" type="button" class="ma-btn ma-btn-secondary">📋 <span data-i18n="copy">Copy</span></button>
             <button id="ma-share-ref-btn" type="button" class="ma-btn ma-btn-primary">📤 <span data-i18n="share">Share</span></button>
           </div>
+        </div>
+
+        <div class="ma-card">
+          <div class="ma-card-head">
+            <h2 class="ma-card-title" data-i18n="channel_tasks_title">📢 Channel Tasks</h2>
+            <span class="ma-muted" id="ma-chtasks-retention"></span>
+          </div>
+          <div id="ma-chtasks-list" class="ma-stack"></div>
         </div>
 
         <div class="ma-card">
@@ -169,6 +179,33 @@
         </div>
       </section>
 
+      <!-- PROMOTE TAB -->
+      <section id="tab-promote" class="ma-tab-panel hidden">
+        <div class="ma-card">
+          <h2 class="ma-card-title" data-i18n="promote_title">📣 Promote Your Channel</h2>
+          <p class="ma-card-sub" id="ma-promote-intro"></p>
+          <form id="ma-promo-verify-form" class="ma-form">
+            <input id="ma-promo-channel-input" type="text" placeholder="@yourchannel or https://t.me/yourchannel" required>
+            <button id="ma-promo-verify-btn" type="submit" class="ma-btn ma-btn-secondary ma-btn-full" data-i18n="verify_channel">Verify Channel</button>
+          </form>
+          <div id="ma-promo-verified-box" class="ma-promo-verified hidden">
+            <div class="ma-item-title" id="ma-promo-verified-title"></div>
+            <div class="ma-item-sub" id="ma-promo-verified-sub"></div>
+            <div id="ma-promo-packages" class="ma-pkg-grid"></div>
+            <div class="ma-form">
+              <input id="ma-promo-custom-joins" type="number" min="1" step="1" placeholder="Custom joins count">
+              <div class="ma-promo-quote" id="ma-promo-quote"></div>
+              <button id="ma-promo-pay-btn" type="button" class="ma-btn ma-btn-primary ma-btn-full">⭐ Pay with Telegram Stars</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="ma-card">
+          <h2 class="ma-card-title" data-i18n="my_campaigns">📊 My Campaigns</h2>
+          <div id="ma-my-campaigns" class="ma-stack"></div>
+        </div>
+      </section>
+
       <!-- HISTORY TAB -->
       <section id="tab-history" class="ma-tab-panel hidden">
         <div class="ma-card">
@@ -196,7 +233,7 @@
     </main>
 
     <!-- Bottom Tab Navigation -->
-    <nav class="ma-bottom-nav" id="ma-bottom-nav" aria-label="Primary Navigation">
+    <nav class="ma-bottom-nav has-promote" id="ma-bottom-nav" aria-label="Primary Navigation">
       <button type="button" class="ma-nav-btn active" data-tab="home">
         <span class="ma-nav-ico">🏠</span>
         <span data-i18n="nav_home">Home</span>
@@ -204,6 +241,10 @@
       <button type="button" class="ma-nav-btn" data-tab="earn">
         <span class="ma-nav-ico">🎯</span>
         <span data-i18n="nav_earn">Earn</span>
+      </button>
+      <button type="button" class="ma-nav-btn" data-tab="promote" id="ma-nav-promote">
+        <span class="ma-nav-ico">📣</span>
+        <span data-i18n="nav_promote">Promote</span>
       </button>
       <button type="button" class="ma-nav-btn" data-tab="wallet">
         <span class="ma-nav-ico">💰</span>

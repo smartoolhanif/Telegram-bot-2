@@ -36,7 +36,13 @@ function migrateTransactionsCheckConstraint(db) {
     .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'transactions'`)
     .get();
   if (!row || !row.sql) return;
-  if (row.sql.includes("'daily_bonus'") && row.sql.includes("'task_reward'") && row.sql.includes("'rank_bonus'")) {
+  if (
+    row.sql.includes("'daily_bonus'") &&
+    row.sql.includes("'task_reward'") &&
+    row.sql.includes("'rank_bonus'") &&
+    row.sql.includes("'channel_task_reward'") &&
+    row.sql.includes("'channel_task_clawback'")
+  ) {
     return;
   }
 
@@ -58,7 +64,9 @@ function migrateTransactionsCheckConstraint(db) {
           'admin_debit',
           'daily_bonus',
           'task_reward',
-          'rank_bonus'
+          'rank_bonus',
+          'channel_task_reward',
+          'channel_task_clawback'
         )),
         amount_units INTEGER NOT NULL,
         balance_after_units INTEGER NOT NULL,
@@ -118,6 +126,14 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'users', 'longest_streak', 'longest_streak INTEGER NOT NULL DEFAULT 0');
   addColumnIfMissing(db, 'users', 'last_checkin_date', 'last_checkin_date TEXT');
   addColumnIfMissing(db, 'users', 'highest_rank_key', 'highest_rank_key TEXT');
+  addColumnIfMissing(db, 'users', 'is_flagged', 'is_flagged INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'users', 'flag_reason', 'flag_reason TEXT');
+
+  // Referrals columns
+  addColumnIfMissing(db, 'referrals', 'rejection_reason', 'rejection_reason TEXT');
+
+  // Wallets columns
+  addColumnIfMissing(db, 'wallets', 'debt_units', 'debt_units INTEGER NOT NULL DEFAULT 0');
 
   // Withdrawals columns
   addColumnIfMissing(db, 'withdrawals', 'payment_method', 'payment_method TEXT');

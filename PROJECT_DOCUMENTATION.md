@@ -18,33 +18,35 @@ Key implemented capabilities:
 - **Telegram Bot (`bot/`)**:
   - Bilingual **English (`en`) & Bangla (`bn`)** interface with an inline `🌐 বাংলা / English` switcher and `/lang` command, backed by dual-language admin-editable templates.
   - Inline-keyboard interactive navigation (`Refer & Earn`, `Wallet`, `Payment Request`, `Daily Bonus`, `Tasks`, `Leaderboard`, `My Referrals`, `Help & Support`, `Language`, plus optional `📱 Open App` Mini App WebApp button when `miniapp_url` is configured).
-  - Deep-link referral attribution (`/start r<code>`) with self-referral and cycle prevention.
-  - Mandatory channel subscription gate verified via Telegram `getChatMember` API with configurable recheck intervals (`membership_recheck_minutes`).
+  - Deep-link referral attribution (`/start r<code>`, `/start ref_<code>`, `/start <code>`) extracted reliably via `extractStartPayloadFromContext(ctx)` inside `bot.use()`, with self-referral, cycle prevention, official admin referrer support (`ensureOfficialReferrerUser`), and structured diagnostics (`referral_logs`).
+  - Strict multi-channel subscription gate (`services/channelCheck.js`) verifying **ALL** configured channels/groups (`channel_username` + `required_channels_json`) via `getChatMember` with explicit error surfacing (`channel_warnings`), configurable recheck intervals (`membership_recheck_minutes`), and enforcement across referrals, daily bonus, tasks, channel tasks, and withdrawals.
   - Reward distribution on verified onboarding: configurable direct referral reward (`referral_reward`) multiplied by any active promo event (`promo_events`), single-level lifetime commission (`commission_percent`), and automatic Rank-Up (`Bronze`, `Silver`, `Gold`) bonus payouts.
-  - Gamification: UTC+6 (Bangladesh Standard Time) **Daily Bonus Check-In** with streak growth (`daily_claims`), 60s-cached **Monthly / All-Time Leaderboard**, **Tasks & Missions** (`channel` membership verified or `link` tasks), and **My Referrals** + **Transaction History** (paginated 10/page).
+  - Gamification: UTC+6 (Bangladesh Standard Time) **Daily Bonus Check-In** with streak growth (`daily_claims`), 60s-cached **Monthly / All-Time Leaderboard**, **Tasks & Missions** (`channel` membership verified or `link` tasks), **Promoted Channel Tasks** (paid in coins via Stars marketplace), and **My Referrals** (showing Confirmed vs Pending) + **Transaction History**.
+  - **Telegram Stars (`XTR`) Channel Promotion Marketplace** (`services/stars.js`): channel owners pay Telegram Stars (`currency: 'XTR'`, `provider_token: ''`) via `replyWithInvoice` or Mini App `createInvoiceLink` + `openInvoice` to get verified joins for public channels/supergroups; users earn coins per verified join with atomic caps, 1 reward per user per channel ever, daily caps, background 15-minute retention clawbacks + debt/flagging, and 0-join `refundStarPayment` support.
   - Two-step **bKash / Nagad / Rocket** payment method setup and Bangladeshi 11-digit mobile number validation (`01[3-9]\d{8}`, normalizing `+880`/`880` prefixes).
   - Withdrawal workflow with preset Taka tiers, max withdrawal, custom whole-Taka entry, 10-minute confirmation token, daily Taka & max-pending limits, coin reservation on submit, user cancellation while `pending`, and withdrawal history.
 
 - **Telegram Mini App (`public/miniapp/` + `miniapp/routes.js`)**:
   - Served at `/app` with isolated API at `/api/miniapp/*` using official self-hosted `telegram-web-app.js` under strict `script-src 'self'; style-src 'self'` CSP.
   - Authenticated strictly via `Authorization: tma <initData>` HMAC-SHA256 verification (`WebAppData` key) with 24-hour `auth_date` window and per-user rate limiting.
-  - Mobile-first bottom-tab SPA (`Home`, `Earn`, `Wallet`, `History`) with Telegram theme variable integration, `BackButton`, `HapticFeedback`, channel gate, daily check-in, tasks, leaderboard, bKash/Nagad/Rocket setup, withdrawals, and `EN / বাংলা` toggle.
+  - Mobile-first bottom-tab SPA (`Home`, `Earn`, `Promote`, `Wallet`, `History`) with Telegram theme variable integration, `BackButton`, `HapticFeedback`, multi-channel gate + error banners, daily check-in, promoted channel tasks, Stars invoice promotion & campaign management, leaderboard, Confirmed vs Pending referrals, bKash/Nagad/Rocket setup, withdrawals, and `EN / বাংলা` toggle.
 
 - **Web Admin Panel (`public/` + `admin/`)**:
   - Password + optional **RFC 6238 TOTP 2FA** (with single-use backup codes & CLI reset `scripts/reset-2fa.js`) and optional **IP Allowlist** (`admin_ip_allowlist`).
   - Modern design-token CSS UI with **Dark / Light mode** toggle (`localStorage` + `prefers-color-scheme`), mobile slide-in drawer, accessible focus-trapped modals, skeleton loaders, and SVG empty states.
-  - **Dashboard**: Active promo banner, KPI cards with counter animations, 14-day interactive bar chart with gridlines & tooltips, awaiting-action withdrawals table, newest-users table.
-  - **Users & User Profile**: Search/filter pagination (`all`, `active7d`, `verified`, `unverified`, `blocked`), CSV export, admin notes & tags, ledger consistency verification, manual coin adjustments, block/unblock user.
-  - **Referrals**: Overview & Top 10 referrers, relationships table, 3-level downline + upline tree viewer, reward & commission ledgers, CSV export, and heuristic **Suspicious Activity** detection.
+  - **Dashboard**: Active promo banner, channel verification warning banners (`channel_warnings`), `paid_needs_attention` Stars alert, KPI cards (including Stars earned & active campaigns), 14-day interactive bar chart, awaiting-action withdrawals table, newest-users table.
+  - **Users & User Profile**: Search/filter pagination (`all`, `active7d`, `verified`, `unverified`, `flagged`, `blocked`), copyable referral link, `is_flagged` & `debt_units` alerts, CSV export, admin notes & tags, ledger consistency verification, manual coin adjustments, block/unblock user.
+  - **Referrals**: Official Admin Referral Link card (backed by a real verified user), Overview & Top 10 referrers (Confirmed + Pending), Relationships (with rejection reasons & CSV export), Referral Tree, Rewards, Commissions, Suspicious Activity, and **Diagnostics & Logs** (`referral_logs`).
   - **Payments**: Tabbed withdrawal queue, search, filtered CSV export, single & **Bulk Approve** / **Bulk Reject & Refund** actions, `Mark paid` (`TrxID`), `Edit ref`, plus Telegram push notifications.
+  - **Stars Marketplace (`#/campaigns`, `#/stars-orders`, `#/stars-settings`)**: Approve/reject/pause/resume/cancel/flag promoted channel campaigns, inspect & manually reverse campaign joins, inspect Stars orders & issue 0-join `refundStarPayment` refunds, export `stars-orders` CSV, and configure Stars pricing, package tiers, daily caps & retention days.
   - **Broadcast (`#/broadcast`)**: Audience-targeted (`all`, `verified`, `unverified`, `active7d`, `has_withdrawn`, `min_referrals`) throttled (~25 msg/s) Telegram broadcasts with 429 retry, `bot_blocked` tracking, and test-send to Admin Telegram ID.
   - **Promo Events (`#/promos`)**: Scheduled referral multiplier campaigns (`1.5x`, `2x`, etc.).
   - **Tasks (`#/tasks`)**: Create/edit/toggle/delete bilingual `channel` and `link` tasks with completion tracking.
-  - **Reports (`#/reports`)**: 7/30/90-day & custom date-range financial/growth analytics (daily/monthly) + CSV exports.
-  - **Bot Settings**: Encrypted bot token, channel link/`-100...` ID, Mini App URL, limits (`daily_withdrawal_limit_per_user`, `max_pending_withdrawals_per_user`), daily bonus & rank configs, IP allowlist, TOTP 2FA setup, password change.
-  - **Help Content**: Dual-language (**English & Bangla**) live editor for all 25 bot message templates with per-field reset.
+  - **Reports (`#/reports`)**: 7/30/90-day & custom date-range financial/growth analytics (including Stars earned & channel task coins) + CSV exports.
+  - **Bot Settings**: Encrypted bot token, primary + multi-channel required list (`required_channels_json`), default referrer & verified-referrer gate, Mini App URL, limits (`daily_withdrawal_limit_per_user`, `max_pending_withdrawals_per_user`), daily bonus & rank configs, IP allowlist, TOTP 2FA setup, password change.
+  - **Help Content**: Dual-language (**English & Bangla**) live editor for all 27 bot message templates with per-field reset.
   - **Backup & Restore**: Manual & auto `.sqlite` hot backups, download, and validated restore (preserving backward compatibility with legacy backups).
-  - **Activity Logs**: Filterable immutable audit trail across all categories.
+  - **Activity Logs**: Filterable immutable audit trail across all categories (including `stars`).
 
 ### 1.2 Technologies, Frameworks & Libraries
 
@@ -142,12 +144,14 @@ The application runs as a **single Node.js process** (`server.js`) hosting both 
 │   ├── audit.js                 # Admin audit log writer (logAdminAction) and paginated reader (getAdminLogs)
 │   ├── backup.js                # SQLite hot backup, daily auto-backup rotation, validation, and restore
 │   ├── broadcast.js             # Throttled (~25 msg/s) broadcast engine with audience targeting & bot_blocked tracking
+│   ├── channelCheck.js          # Strict multi-channel getChatMember verifier, explicit error explainer, reward/withdrawal gate
 │   ├── gamification.js          # Daily bonus check-in (UTC+6), 60s cached leaderboard, ranks/badges, tasks & missions
 │   ├── ledger.js                # Immutable transaction ledger, wallet management, balance consistency check
 │   ├── money.js                 # Fixed-point coin units (10,000x), Taka/Poisha math, BDT (৳) & en-BD formatters
 │   ├── promos.js                # Promo multiplier events CRUD & active promo lookup
 │   ├── secrets.js               # AES-256-GCM encryption/decryption using data/secret.key, session key, token masking
-│   ├── settings.js              # Settings/EN+BN texts cache, normalization, validation, IP allowlist check, template rendering
+│   ├── settings.js              # Settings/EN+BN texts cache, multi-channel parsing, Stars pricing config, template rendering
+│   ├── stars.js                 # Telegram Stars (XTR) channel promotion marketplace, checkout, retention clawbacks & refunds
 │   ├── totp.js                  # RFC 6238 SHA-1 TOTP generator/verifier + salted SHA-256 backup codes
 │   └── withdrawals.js           # bKash/Nagad/Rocket validation, UTC+6 daily & max-pending limits, single & bulk state transitions
 ├── docs/                        # Static visual assets & screenshots referenced by README.md (not served by app)
@@ -194,19 +198,22 @@ Hash-based client-side routing (`window.addEventListener('hashchange', ...)` and
 
 | Hash Route | Renderer Function | Description |
 |---|---|---|
-| `#/dashboard` (default) | `renderDashboard(root)` | Active promo banner, KPI cards, 14-day chart, awaiting payments & newest users |
-| `#/users` | `renderUsers(root)` | Paginated user table with search, status filter, CSV export, quick edit-coins modal |
-| `#/users/:id` | `renderUserProfile(root, userId)` | User profile, admin notes & tags, wallet ledger check, referral & withdrawal history |
-| `#/referrals` (supports `?tree=<id>`) | `renderReferrals(root)` | Overview, Relationships (+ CSV export), Referral Tree, Direct Rewards, Commission History, Suspicious Activity |
+| `#/dashboard` (default) | `renderDashboard(root)` | Promo banner, channel warnings, Stars paid-needs-attention alert, KPI cards, 14-day chart, awaiting payments & newest users |
+| `#/users` | `renderUsers(root)` | Paginated user table with search, status filter (`flagged` included), CSV export, quick edit-coins modal |
+| `#/users/:id` | `renderUserProfile(root, userId)` | User profile, copyable referral link, flag/debt alerts, admin notes & tags, ledger check, referral & withdrawal history |
+| `#/referrals` (supports `?tree=<id>`) | `renderReferrals(root)` | Official Admin Referral Link card, Overview, Relationships (+ rejection reason & CSV), Tree, Rewards, Commissions, Suspicious, Diagnostics & Logs |
 | `#/payments` | `renderPayments(root)` | 7 tabs, search, CSV export, bulk approve/reject, single approve/paid/reject/edit ref |
+| `#/campaigns` | `renderCampaigns(root)` | Stars promoted channel campaigns list, approve/reject/pause/resume/cancel/flag actions, join inspection & reversal |
+| `#/stars-orders` | `renderStarsOrders(root)` | Stars (`XTR`) orders table, `paid_needs_attention` diagnostics, CSV export, 0-join Telegram Stars refund |
+| `#/stars-settings` | `renderStarsSettings(root)` | Enable/disable Stars promo, `stars_per_join`, `reward_coins_per_join`, min/max joins, discount tiers, caps & retention |
 | `#/broadcast` | `renderBroadcast(root)` | Audience-targeted broadcast composer, HTML formatting, test-send, live progress history |
 | `#/promos` | `renderPromos(root)` | Referral multiplier promo events manager |
 | `#/tasks` | `renderTasks(root)` | Bilingual (`en`/`bn`) channel & link missions manager |
-| `#/reports` | `renderReports(root)` | Date-range & daily/monthly growth/payout reports + CSV exports |
-| `#/settings` | `renderSettings(root)` | Bot connection, Mini App URL, limits, daily bonus & ranks, IP allowlist, 2FA TOTP, password change |
-| `#/content` | `renderContent(root)` | Bilingual (`en` / `bn` switcher) editor for 25 bot HTML templates |
+| `#/reports` | `renderReports(root)` | Date-range & daily/monthly growth/payout/Stars reports + CSV exports |
+| `#/settings` | `renderSettings(root)` | Bot connection, multi-channel required list, default referrer, Mini App URL, limits, daily bonus & ranks, IP allowlist, 2FA, password |
+| `#/content` | `renderContent(root)` | Bilingual (`en` / `bn` switcher) editor for 27 bot HTML templates |
 | `#/backups` | `renderBackups(root)` | Create backup, restore `.sqlite` upload, download backup files |
-| `#/logs` | `renderLogs(root)` | Category-filtered paginated audit logs |
+| `#/logs` | `renderLogs(root)` | Category-filtered paginated audit logs (incl. `stars`) |
 
 ### 3.3 State Management & API Client
 
@@ -284,8 +291,10 @@ All `/api/*` routes except `GET /api/auth/status` and `POST /api/auth/login` are
 #### Extended Admin Feature Endpoints (`/admin/routes.js`)
 
 - **Users & Notes**: `POST /api/users/:id/meta` (`{ admin_note, tags }`)
+- **Referrals & Diagnostics**: `GET /api/referrals/official-link`, `POST /api/referrals/official-link` (`{ user_id? }`), `GET /api/referrals/diagnostics?reason=&event=&limit=`
 - **Bulk Payments**: `POST /api/payments/bulk-approve` (`{ ids, note? }`), `POST /api/payments/bulk-reject` (`{ ids, reason }`)
-- **CSV Exports** (UTF-8 BOM + formula-injection neutralized + audit logged): `GET /api/export/users`, `GET /api/export/payments`, `GET /api/export/transactions`, `GET /api/export/referrals`
+- **Stars & Promoted Campaigns**: `GET /api/stars/settings`, `POST /api/stars/settings`, `GET /api/campaigns`, `POST /api/campaigns/:id/action` (`{ action, reason? }`), `GET /api/campaigns/:id/joins`, `POST /api/campaigns/joins/:joinId/reverse` (`{ reason? }`), `GET /api/stars/orders`, `POST /api/stars/orders/:orderId/refund` (`{ reason? }`)
+- **CSV Exports** (UTF-8 BOM + formula-injection neutralized + audit logged): `GET /api/export/users`, `GET /api/export/payments`, `GET /api/export/transactions`, `GET /api/export/referrals`, `GET /api/export/stars-orders`
 - **Broadcasts**: `GET /api/broadcast/audience-count`, `GET /api/broadcast/history`, `POST /api/broadcast/test`, `POST /api/broadcast/send`, `POST /api/broadcast/:id/cancel`
 - **Promo Events**: `GET /api/promos`, `POST /api/promos`, `PATCH /api/promos/:id`, `DELETE /api/promos/:id`
 - **Tasks**: `GET /api/tasks`, `POST /api/tasks`, `PATCH /api/tasks/:id`, `DELETE /api/tasks/:id`
@@ -295,7 +304,7 @@ All `/api/*` routes except `GET /api/auth/status` and `POST /api/auth/login` are
 #### Telegram Mini App Endpoints (`/api/miniapp/*` in `/miniapp/routes.js`)
 
 Protected exclusively by `Authorization: tma <initData>` HMAC-SHA256 verification and per-user rate limits (never admin cookies):
-- `GET /api/miniapp/me`, `POST /api/miniapp/recheck-channel`, `POST /api/miniapp/language`, `POST /api/miniapp/daily-checkin`, `GET /api/miniapp/leaderboard`, `GET /api/miniapp/tasks`, `POST /api/miniapp/tasks/:id/claim`, `GET /api/miniapp/referrals`, `GET /api/miniapp/transactions`, `GET /api/miniapp/withdrawals`, `POST /api/miniapp/payment-account`, `POST /api/miniapp/withdrawals`, `POST /api/miniapp/withdrawals/:id/cancel`.
+- `GET /api/miniapp/me`, `POST /api/miniapp/recheck-channel`, `POST /api/miniapp/language`, `POST /api/miniapp/daily-checkin`, `GET /api/miniapp/leaderboard`, `GET /api/miniapp/tasks`, `POST /api/miniapp/tasks/:id/claim`, `GET /api/miniapp/channel-tasks`, `POST /api/miniapp/channel-tasks/:id/verify`, `GET /api/miniapp/promote/config`, `POST /api/miniapp/promote/verify-channel`, `POST /api/miniapp/promote/create-invoice`, `GET /api/miniapp/promote/my-campaigns`, `POST /api/miniapp/promote/campaigns/:id/toggle`, `GET /api/miniapp/referrals`, `GET /api/miniapp/transactions`, `GET /api/miniapp/withdrawals`, `POST /api/miniapp/payment-account`, `POST /api/miniapp/withdrawals`, `POST /api/miniapp/withdrawals/:id/cancel`.
 
 ### 4.3 Fraud / Suspicious Activity Heuristics (`GET /api/referrals/suspicious`)
 
@@ -440,11 +449,15 @@ The endpoint flags referrers matching any of 6 rules:
 
 | Table | Primary Key | Key Columns & Constraints | Relationships / Purpose |
 |---|---|---|---|
-| `users` | `id` (Telegram user ID) | `ref_code` (UNIQUE), `referred_by`, `is_verified`, `is_blocked`, `block_reason`, `admin_note`, `tags`, `lang`, `bot_blocked`, `current_streak`, `longest_streak`, `last_checkin_date`, `highest_rank_key`, `upi_id`, `payment_method`, `payment_number`, `state`, `state_data`, `last_membership_check`, `created_at`, `last_active_at` | `referred_by -> users(id)`, `CHECK (referred_by IS NULL OR referred_by <> id)` |
-| `referrals` | `id` (AUTOINCREMENT) | `referrer_id`, `referred_id` (UNIQUE), `status` (`pending`\|`completed`\|`rejected`), `reward_units`, `commission_units`, `upline_id`, `created_at`, `completed_at` | `referrer_id`, `referred_id`, `upline_id -> users(id)`; `CHECK (referrer_id <> referred_id)` |
-| `wallets` | `user_id` | `balance_units` (`>=0`), `reserved_units` (`>=0`), `total_earned_units`, `total_commission_units`, `total_withdrawn_units`, `updated_at` | `user_id -> users(id) ON DELETE CASCADE` |
-| `transactions` | `id` (AUTOINCREMENT) | `user_id`, `type` (`referral_reward`\|`commission`\|`daily_bonus`\|`task_reward`\|`rank_bonus`\|`withdrawal_reserve`\|`withdrawal_refund`\|`admin_credit`\|`admin_debit`), `amount_units`, `balance_after_units`, `ref_type`, `ref_id`, `source_user_id`, `note`, `created_at` | Immutable (`trg_transactions_no_update`, `trg_transactions_no_delete` abort `UPDATE`/`DELETE`); partial unique index `idx_tx_idempotent` prevents duplicate reward/refund credits |
+| `users` | `id` (Telegram user ID) | `ref_code` (UNIQUE), `referred_by`, `is_verified`, `is_blocked`, `block_reason`, `is_flagged`, `flag_reason`, `admin_note`, `tags`, `lang`, `bot_blocked`, `current_streak`, `longest_streak`, `last_checkin_date`, `highest_rank_key`, `upi_id`, `payment_method`, `payment_number`, `state`, `state_data`, `last_membership_check`, `created_at`, `last_active_at` | `referred_by -> users(id)`, `CHECK (referred_by IS NULL OR referred_by <> id)` |
+| `referrals` | `id` (AUTOINCREMENT) | `referrer_id`, `referred_id` (UNIQUE), `status` (`pending`\|`completed`\|`rejected`), `rejection_reason`, `reward_units`, `commission_units`, `upline_id`, `created_at`, `completed_at` | `referrer_id`, `referred_id`, `upline_id -> users(id)`; `CHECK (referrer_id <> referred_id)` |
+| `referral_logs` | `id` (AUTOINCREMENT) | `event`, `reason`, `user_id`, `referrer_id`, `ref_code`, `payload`, `source`, `details`, `created_at` | Diagnostic audit trail for `/start` attribution & rejection reasons |
+| `wallets` | `user_id` | `balance_units` (`>=0`), `reserved_units` (`>=0`), `debt_units` (`>=0`), `total_earned_units`, `total_commission_units`, `total_withdrawn_units`, `updated_at` | `user_id -> users(id) ON DELETE CASCADE` |
+| `transactions` | `id` (AUTOINCREMENT) | `user_id`, `type` (`referral_reward`\|`commission`\|`daily_bonus`\|`task_reward`\|`channel_task_reward`\|`channel_task_clawback`\|`rank_bonus`\|`withdrawal_reserve`\|`withdrawal_refund`\|`admin_credit`\|`admin_debit`), `amount_units`, `balance_after_units`, `ref_type`, `ref_id`, `source_user_id`, `note`, `created_at` | Immutable (`trg_transactions_no_update`, `trg_transactions_no_delete` abort `UPDATE`/`DELETE`); partial unique index `idx_tx_idempotent` prevents duplicate credits |
 | `withdrawals` | `id` (AUTOINCREMENT) | `user_id`, `coins_units` (`>0`), `amount_paise` (`>0`, stores poisha), `coins_per_rupee` (stores coins/Taka), `upi_id` (legacy formatted fallback), `payment_method` (`bkash`\|`nagad`\|`rocket`), `payment_number`, `status` (`pending`\|`approved`\|`paid`\|`rejected`\|`cancelled`), `payment_ref`, `admin_note`, `created_at`, `updated_at`, `processed_at` | `user_id -> users(id)` |
+| `stars_orders` | `order_id` | `owner_user_id`, `channel_id`, `channel_username`, `channel_title`, `channel_invite_url`, `target_joins`, `stars_amount`, `reward_units_per_join`, `package_label`, `status` (`pending`\|`paid`\|`paid_needs_attention`\|`refunded`\|`cancelled`\|`expired`), `telegram_payment_charge_id` (UNIQUE), `provider_payment_charge_id`, `campaign_id`, `error_note`, `created_at`, `paid_at`, `refunded_at` | Telegram Stars (`XTR`) checkout orders & charge-ID idempotency |
+| `campaigns` | `id` (AUTOINCREMENT) | `order_id` (UNIQUE), `owner_user_id`, `channel_id`, `channel_username`, `channel_title`, `channel_invite_url`, `target_joins`, `delivered_joins`, `replacement_slots`, `stars_paid`, `reward_units_per_join`, `status` (`pending_review`\|`active`\|`paused`\|`completed`\|`rejected`\|`cancelled`\|`flagged`), `flagged_reason`, `admin_note`, `created_at`, `updated_at`, `completed_at` | Promoted channels; partial unique index `idx_campaigns_one_active_channel` prevents concurrent active/pending campaigns for the same `channel_id` |
+| `campaign_joins` | `id` (AUTOINCREMENT) | `campaign_id`, `user_id`, `channel_id`, `reward_units`, `status` (`joined`\|`left`\|`reversed`), `debt_units`, `verified_at`, `retention_checked_at`, `left_at`, `note` | Unique `(user_id, channel_id)` guarantees at most 1 coin reward per user per channel ever |
 | `bot_settings` | `key` | `value`, `is_secret` (0\|1), `updated_at` | Stores all config & EN/BN bot HTML templates; secrets AES-256-GCM encrypted |
 | `admins` | `id` (AUTOINCREMENT) | `password_hash`, `must_change_password`, `totp_secret`, `totp_enabled`, `backup_codes_hash`, `last_login_at`, `created_at` | Single admin credential + 2FA row |
 | `admin_logs` | `id` (AUTOINCREMENT) | `action`, `category`, `target`, `details` (JSON/text), `ip`, `created_at` | Audit trail |
@@ -555,10 +568,19 @@ The endpoint flags referrers matching any of 6 rules:
 4. **Immutable Ledger**: Never update or delete rows in `transactions` (blocked by SQLite triggers). Always use `applyLedgerEntry()` inside `runImmediate()` so `wallets.balance_units` and `transactions` stay mathematically consistent.
 5. **Escaping**: Use `esc(...)` in frontend JS and `escapeHtml(...)` in `bot/handlers.js` / `services/settings.js` for all user-supplied strings.
 
+### 12.2 Testing Telegram Stars (`XTR`) Channel Promotions
+
+Because real Telegram Stars charges require live Telegram client confirmation:
+1. **Option A — Telegram Test Environment (Free)**: Create a test bot on Telegram's test DC (`https://t.me/BotFather` in Telegram's Test DC / switching client to Test Server). Telegram test accounts provide free test Stars (`XTR`) so `replyWithInvoice` (`currency: 'XTR'`, `provider_token: ''`), `pre_checkout_query`, `successful_payment`, and `tg.openInvoice` can be exercised with zero real spend.
+2. **Option B — Live 1-Star Smoke Test + Refund**: On production, temporarily set `stars_per_join = 1`, `min_users = 1` in `#/stars-settings`, submit a channel you administer via Bot or Mini App, complete the **1 Star** checkout, verify the campaign activates in `#/campaigns`, and issue an immediate 0-join refund via `#/stars-orders` (`refundStarPayment`) before any join is delivered (then restore `stars_per_join` & `min_users`).
+3. **Important Caveats**:
+   - Telegram only allows `refundStarPayment` with `user_id` + `telegram_payment_charge_id`; once `delivered_joins > 0`, admin refunds are intentionally blocked to avoid double-loss.
+   - Bots must remain **administrator** of promoted channels for both initial verification and the 15-minute retention checker (`runRetentionChecks`). If admin access is revoked, affected campaigns are marked with a `flagged_reason`.
+
 ### 12.3 Verification Checklist After Any Change
 
 Run these commands after modifying code:
-1. `npm run lint` — syntax-checks all 25 JS files across backend, frontend, Mini App, and scripts.
+1. `npm run lint` — syntax-checks all 27 JS files across backend, frontend, Mini App, and scripts.
 2. `npm run build` — validates entry script compilation.
-3. `npm test` — runs all 35 financial, referral, security, gamification, 2FA, and Mini App tests in `scripts/test-logic.js`.
+3. `npm test` — runs all 45 financial, referral, multi-channel, Stars (`XTR`), security, gamification, 2FA, and Mini App tests in `scripts/test-logic.js`.
 4. Smoke-test HTTP endpoints (`/healthz`, `/api/auth/status`, `/app/`, `/api/miniapp/me`, login + `/api/dashboard`).

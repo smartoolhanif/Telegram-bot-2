@@ -13,6 +13,7 @@ const { createAdminRouter } = require('./admin/routes');
 const { createMiniAppRouter } = require('./miniapp/routes');
 const { BotManager } = require('./bot/index');
 const { runAutoBackupIfNeeded } = require('./services/backup');
+const { runRetentionChecks } = require('./services/stars');
 
 // 1. Initialize database, defaults, and initial admin
 initDb();
@@ -83,10 +84,21 @@ const maintenanceTimer = setInterval(() => {
 }, 60 * 60 * 1000);
 if (maintenanceTimer.unref) maintenanceTimer.unref();
 
-// Run initial auto-backup check shortly after startup
+// Periodic retention check for Stars-promoted channels (every 15 min)
+const retentionTimer = setInterval(() => {
+  if (botManager.bot?.telegram) {
+    runRetentionChecks(botManager.bot.telegram).catch(() => {});
+  }
+}, 15 * 60 * 1000);
+if (retentionTimer.unref) retentionTimer.unref();
+
+// Run initial auto-backup & retention check shortly after startup
 setTimeout(() => {
   runAutoBackupIfNeeded().catch(() => {});
-}, 5000).unref();
+  if (botManager.bot?.telegram) {
+    runRetentionChecks(botManager.bot.telegram).catch(() => {});
+  }
+}, 15000).unref();
 
 // 6. Start server and bot
 const PORT = Number(process.env.PORT) || 3000;
@@ -111,6 +123,7 @@ async function shutdown(signal) {
   if (forceTimer.unref) forceTimer.unref();
 
   clearInterval(maintenanceTimer);
+  clearInterval(retentionTimer);
 
   await new Promise((resolve) => {
     server.close(() => resolve());

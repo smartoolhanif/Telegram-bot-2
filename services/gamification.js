@@ -5,6 +5,7 @@ const { getNumericSetting } = require('./settings');
 const { coinsToUnits, unitsToCoins } = require('./money');
 const { applyLedgerEntry } = require('./ledger');
 const { logAdminAction } = require('./audit');
+const { assertUserVerifiedForRewardOrWithdrawal } = require('./channelCheck');
 
 const DHAKA_OFFSET_MS = 6 * 60 * 60 * 1000;
 const LEADERBOARD_TTL_MS = 60 * 1000;
@@ -93,6 +94,7 @@ function claimDailyBonus(userId, now = Date.now()) {
     const user = db.prepare(`SELECT * FROM users WHERE id = ?`).get(userId);
     if (!user) throw new Error('User not found.');
     if (user.is_blocked) throw new Error('Your account is blocked.');
+    assertUserVerifiedForRewardOrWithdrawal(user);
 
     const todayKey = getDhakaDateKey(now);
     const yesterdayKey = getPreviousDhakaDateKey(now);
@@ -566,9 +568,10 @@ async function claimTaskReward({ userId, taskId, telegram = null }) {
     throw new Error('Task not found or no longer active.');
   }
 
-  const user = db.prepare(`SELECT id, is_blocked FROM users WHERE id = ?`).get(userId);
+  const user = db.prepare(`SELECT id, is_blocked, is_verified FROM users WHERE id = ?`).get(userId);
   if (!user) throw new Error('User not found.');
   if (user.is_blocked) throw new Error('Your account is blocked.');
+  assertUserVerifiedForRewardOrWithdrawal(user);
 
   const existing = db
     .prepare(`SELECT * FROM task_completions WHERE task_id = ? AND user_id = ?`)

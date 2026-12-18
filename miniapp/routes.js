@@ -8,6 +8,8 @@ const {
   getNumericSetting,
   getBoolSetting,
   getSupportUrl,
+  getRequiredChannels,
+  getStarsPackages,
   renderTemplate,
 } = require('../services/settings');
 const {
@@ -45,6 +47,16 @@ const {
   claimTaskReward,
   maskDisplayName,
 } = require('../services/gamification');
+const { verifyUserChannels } = require('../services/channelCheck');
+const {
+  calculateStarsPrice,
+  verifyChannelForPromotion,
+  createStarsOrder,
+  listPromotedChannelTasksForUser,
+  verifyAndClaimChannelCampaign,
+  toggleOwnerCampaignPause,
+  listOwnerCampaignsAndOrders,
+} = require('../services/stars');
 
 function stripHtml(html) {
   return String(html || '').replace(/<[^>]+>/g, '');
@@ -193,7 +205,7 @@ function createMiniAppRouter(botManager) {
       });
     }
 
-    const { user } = registerOrTouchUser(verified.user, verified.startParam);
+    const { user } = registerOrTouchUser(verified.user, verified.startParam, 'miniapp');
     if (user.is_blocked) {
       return res.status(403).json({ error: 'Your account has been restricted.', blocked: true });
     }
@@ -204,78 +216,42 @@ function createMiniAppRouter(botManager) {
   });
 
   async function verifyChannelStatus(user, force = false) {
-    const channelId = getSetting('channel_username', '').trim();
-    if (!channelId) {
+    const channels = getRequiredChannels();
+    if (channels.length === 0) {
       if (user.is_verified !== 1) {
-        const rewardResult = completeOnboardingAndReward(user.id);
+        const rewardResult = completeOnboardingAndReward(user.id, { channelsVerified: true });
         if (rewardResult?.rewarded && botManager.bot?.telegram) {
           await handleRewardNotifications(botManager.bot.telegram, rewardResult).catch(() => {});
         }
       }
-      return { ok: true, joined: true };
+      return { ok: true, joined: true, channels: [], unjoined: [] };
     }
 
-    const recheckMinutes = getNumericSetting('membership_recheck_minutes', 10);
-    const now = Date.now();
-    if (
-      !force &&
-      user.is_verified === 1 &&
-      recheckMinutes > 0 &&
-      now - Number(user.last_membership_check || 0) < recheckMinutes * 60 * 1000
-    ) {
-      return { ok: true, joined: true };
-    }
+    const check = await verifyUserChannels({
+      user,
+      telegram: botManager.bot?.telegram || null,
+      botManager,
+      force,
+    });
 
-    const telegram = botManager.bot?.telegram;
-    if (!telegram) {
-      return {
-        ok: false,
-        joined: Boolean(user.is_verified),
-        error: 'Bot connection is unavailable right now.',
-      };
-    }
-
-    try {
-      const member = await telegram.getChatMember(channelId, user.id);
-      if (botManager) botManager.setChannelStatus(true, null);
-
-      const st = member?.status;
-      const joined =
-        st === 'creator' ||
-        st === 'administrator' ||
-        st === 'member' ||
-        (st === 'restricted' && member?.is_member === true);
-
-      const db = getDb();
-      if (joined) {
-        const rewardResult = completeOnboardingAndReward(user.id);
-        if (rewardResult?.rewarded) {
-          await handleRewardNotifications(telegram, rewardResult).catch(() => {});
-        }
-      } else {
-        db.prepare(`UPDATE users SET last_membership_check = ?, is_verified = 0 WHERE id = ?`).run(
-          now,
-          user.id
-        );
+    if (check.ok && check.joined) {
+      const rewardResult = completeOnboardingAndReward(user.id, { channelsVerified: true });
+      if (rewardResult?.rewarded && botManager.bot?.telegram) {
+        await handleRewardNotifications(botManager.bot.telegram, rewardResult).catch(() => {});
       }
-
-      return { ok: true, joined };
-    } catch (err) {
-      return {
-        ok: false,
-        joined: false,
-        error: err?.response?.description || err?.message || 'Could not verify channel membership.',
-      };
     }
+
+    return check;
   }
 
   async function requireChannelJoined(req, res) {
     const check = await verifyChannelStatus(req.dbUser, false);
     if (!check.joined) {
       res.status(403).json({
-        error: 'Please join the required Telegram channel first.',
+        error: check.error || 'Please join all required Telegram channels first.',
         channel_required: true,
         channel_invite_url: getSetting('channel_invite_url', ''),
+        unjoined_channels: check.unjoined || getRequiredChannels(),
       });
       return false;
     }
@@ -371,6 +347,8 @@ function createMiniAppRouter(botManager) {
         bot_username: botUsername,
         channel_invite_url: getSetting('channel_invite_url', ''),
         channel_username: getSetting('channel_username', ''),
+        required_channels: getRequiredChannels(),
+        unjoined_channels: check.unjoined || [],
         support_username: getSetting('support_username', ''),
         support_url: getSupportUrl(getSetting('support_username', '')),
         coins_per_taka: coinsPerTaka,
@@ -382,6 +360,13 @@ function createMiniAppRouter(botManager) {
         max_withdrawal: getNumericSetting('max_withdrawal', 1000),
         daily_withdrawal_limit_per_user: getNumericSetting('daily_withdrawal_limit_per_user', 0),
         max_pending_withdrawals_per_user: getNumericSetting('max_pending_withdrawals_per_user', 0),
+        stars_enabled: getBoolSetting('stars_enabled', true),
+        stars_per_join: getNumericSetting('stars_per_join', 2),
+        reward_coins_per_join: getNumericSetting('reward_coins_per_join', 20),
+        min_users: getNumericSetting('min_users', 20),
+        max_users: getNumericSetting('max_users', 10000),
+        stars_packages: getStarsPackages(),
+        retention_days: getNumericSetting('retention_days', 3),
       },
     });
   });
@@ -392,9 +377,13 @@ function createMiniAppRouter(botManager) {
       return res.status(503).json({
         error: check.error || 'Could not verify channel membership right now.',
         joined: false,
+        unjoined_channels: check.unjoined || getRequiredChannels(),
       });
     }
-    return res.json({ joined: Boolean(check.joined) });
+    return res.json({
+      joined: Boolean(check.joined),
+      unjoined_channels: check.unjoined || [],
+    });
   });
 
   router.post('/language', (req, res) => {
@@ -479,6 +468,124 @@ function createMiniAppRouter(botManager) {
         error: err.message,
         code: err.code || null,
       });
+    }
+  });
+
+  router.get('/channel-tasks', (req, res) => {
+    const items = listPromotedChannelTasksForUser(req.dbUser.id);
+    res.json({
+      retention_days: getNumericSetting('retention_days', 3),
+      tasks: items,
+    });
+  });
+
+  router.post('/channel-tasks/:id/claim', async (req, res) => {
+    if (!(await requireChannelJoined(req, res))) return;
+    const campaignId = Number(req.params.id);
+    if (!Number.isInteger(campaignId) || campaignId <= 0) {
+      return res.status(400).json({ error: 'Invalid campaign ID.' });
+    }
+    try {
+      const result = await verifyAndClaimChannelCampaign({
+        userId: req.dbUser.id,
+        campaignId,
+        telegram: botManager.bot?.telegram || null,
+        botManager,
+      });
+      res.json({
+        ok: true,
+        already_completed: result.alreadyCompleted,
+        reward_coins: formatCoins(result.rewardUnits || 0),
+        wallet: formatWalletSummary(req.dbUser.id),
+      });
+    } catch (err) {
+      const status =
+        err.code === 'CHANNEL_TASK_NOT_JOINED' || err.code === 'CHANNEL_NOT_VERIFIED'
+          ? 403
+          : err.code === 'RATE_LIMITED'
+          ? 429
+          : 400;
+      res.status(status).json({
+        error: err.message,
+        code: err.code || null,
+      });
+    }
+  });
+
+  router.get('/promote/my-campaigns', (req, res) => {
+    const { campaigns, orders } = listOwnerCampaignsAndOrders(req.dbUser.id);
+    res.json({ campaigns, orders });
+  });
+
+  router.post('/promote/verify-channel', async (req, res) => {
+    if (!(await requireChannelJoined(req, res))) return;
+    if (!getBoolSetting('stars_enabled', true)) {
+      return res.status(400).json({ error: 'Channel promotion is currently disabled.' });
+    }
+    try {
+      const channelInfo = await verifyChannelForPromotion({
+        ownerUserId: req.dbUser.id,
+        rawInput: req.body?.channel || '',
+        telegram: botManager.bot?.telegram || null,
+      });
+      res.json({ ok: true, channel: channelInfo });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/promote/quote', (req, res) => {
+    try {
+      const price = calculateStarsPrice(req.body?.target_joins);
+      res.json({ ok: true, price });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/promote/create-invoice', async (req, res) => {
+    if (!(await requireChannelJoined(req, res))) return;
+    if (!getBoolSetting('stars_enabled', true)) {
+      return res.status(400).json({ error: 'Channel promotion is currently disabled.' });
+    }
+    const telegram = botManager.bot?.telegram;
+    if (!telegram) {
+      return res.status(503).json({ error: 'Bot connection is unavailable right now.' });
+    }
+    try {
+      const channelInfo = await verifyChannelForPromotion({
+        ownerUserId: req.dbUser.id,
+        rawInput: req.body?.channel || '',
+        telegram,
+      });
+      const { order, price, invoice } = createStarsOrder({
+        ownerUserId: req.dbUser.id,
+        channelInfo,
+        targetJoins: req.body?.target_joins,
+      });
+      const invoiceLink = await telegram.createInvoiceLink(invoice);
+      res.json({
+        ok: true,
+        order_id: order.order_id,
+        stars_amount: price.starsAmount,
+        target_joins: price.targetJoins,
+        invoice_link: invoiceLink,
+      });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
+    }
+  });
+
+  router.post('/promote/campaigns/:id/toggle', async (req, res) => {
+    if (!(await requireChannelJoined(req, res))) return;
+    try {
+      const campaign = toggleOwnerCampaignPause({
+        ownerUserId: req.dbUser.id,
+        campaignId: req.params.id,
+      });
+      res.json({ ok: true, campaign });
+    } catch (err) {
+      res.status(400).json({ error: err.message });
     }
   });
 

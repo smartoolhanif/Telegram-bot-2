@@ -33,14 +33,21 @@
       contact_support: 'Contact Support',
       nav_home: 'Home',
       nav_earn: 'Earn',
+      nav_promote: 'Promote',
       nav_wallet: 'Wallet',
       nav_history: 'History',
+      channel_tasks_title: '📢 Channel Tasks',
+      promote_title: '📣 Promote Your Channel',
+      verify_channel: 'Verify Channel',
+      my_campaigns: '📊 My Campaigns',
       claim_btn: 'Claim Daily Bonus',
       claimed_btn: 'Already Claimed Today',
       open_task: 'Open',
       claim_task: 'Verify & Claim',
       completed: 'Done',
       no_tasks: 'No active tasks right now.',
+      no_chtasks: 'No promoted channel tasks right now.',
+      no_campaigns: 'No promotion campaigns yet.',
       no_lb: 'No referrals recorded in this period yet.',
       no_withdrawals: 'No withdrawal requests yet.',
       no_history: 'No records found.',
@@ -53,7 +60,7 @@
       daily_checkin: '🎁 দৈনিক চেক-ইন',
       rank_progress: '🏅 র‍্যাংক অগ্রগতি',
       direct_refs: 'সরাসরি রেফার',
-      successful_refs: 'ভেরিফায়েড',
+      successful_refs: 'নিশ্চিত',
       comm_earned: 'কমিশন',
       refer_earn: '👥 রেফার ও আয়',
       copy: 'কপি',
@@ -75,14 +82,21 @@
       contact_support: 'সাপোর্টে যোগাযোগ',
       nav_home: 'হোম',
       nav_earn: 'আয়',
+      nav_promote: 'প্রমোট',
       nav_wallet: 'ওয়ালেট',
       nav_history: 'ইতিহাস',
+      channel_tasks_title: '📢 চ্যানেল টাস্ক',
+      promote_title: '📣 চ্যানেল প্রমোট করুন',
+      verify_channel: 'চ্যানেল যাচাই করুন',
+      my_campaigns: '📊 আমার ক্যাম্পেইন',
       claim_btn: 'দৈনিক বোনাস নিন',
       claimed_btn: 'আজকের বোনাস নেওয়া হয়েছে',
       open_task: 'খুলুন',
       claim_task: 'যাচাই ও ক্লেইম',
       completed: 'সম্পন্ন',
       no_tasks: 'এই মুহূর্তে কোনো সক্রিয় টাস্ক নেই।',
+      no_chtasks: 'এই মুহূর্তে কোনো প্রমোটেড চ্যানেল নেই।',
+      no_campaigns: 'এখনও কোনো প্রমোশন ক্যাম্পেইন নেই।',
       no_lb: 'এই সময়ে এখনও কোনো রেফারেল নেই।',
       no_withdrawals: 'এখনও কোনো উত্তোলনের অনুরোধ নেই।',
       no_history: 'কোনো তথ্য পাওয়া যায়নি।',
@@ -98,6 +112,8 @@
     histTab: 'tx',
     histPage: 1,
     selectedMethod: 'bkash',
+    promoVerifiedChannel: null,
+    promoSelectedJoins: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -168,7 +184,7 @@
     return data;
   }
 
-  function showGate(icon, title, desc, { showJoin = false, inviteUrl = '' } = {}) {
+  function showGate(icon, title, desc, { showJoin = false, inviteUrl = '', channels = [] } = {}) {
     $('ma-shell').classList.add('hidden');
     $('ma-gate-view').classList.remove('hidden');
     $('ma-gate-icon').textContent = icon;
@@ -176,12 +192,24 @@
     $('ma-gate-desc').textContent = desc;
     const actions = $('ma-gate-actions');
     const joinLink = $('ma-join-link');
+    const channelsBox = $('ma-gate-channels');
     if (showJoin) {
       actions.classList.remove('hidden');
-      if (inviteUrl) {
+      const list = Array.isArray(channels) ? channels.filter((c) => c && c.invite_url) : [];
+      if (list.length > 0) {
+        channelsBox.innerHTML = list
+          .map(
+            (ch) =>
+              `<a class="ma-btn ma-btn-primary ma-btn-full" href="${esc(ch.invite_url)}" target="_blank" rel="noopener noreferrer">📢 Join ${esc(ch.label || ch.chat_id)}</a>`
+          )
+          .join('');
+        joinLink.classList.add('hidden');
+      } else if (inviteUrl) {
+        channelsBox.innerHTML = '';
         joinLink.href = inviteUrl;
         joinLink.classList.remove('hidden');
       } else {
+        channelsBox.innerHTML = '';
         joinLink.classList.add('hidden');
       }
     } else {
@@ -269,7 +297,18 @@
 
     $('ma-stat-direct').textContent = String(me.stats.totalDirect);
     $('ma-stat-success').textContent = String(me.stats.successful);
+    $('ma-stat-pending').textContent =
+      l === 'bn' ? `${me.stats.pending}টি অপেক্ষমাণ` : `${me.stats.pending} pending`;
     $('ma-stat-comm').textContent = `${me.wallet.total_commission_coins} 🪙`;
+
+    const starsEnabled = Boolean(me.settings.stars_enabled);
+    $('ma-nav-promote').classList.toggle('hidden', !starsEnabled);
+    $('ma-bottom-nav').classList.toggle('has-promote', starsEnabled);
+    const botAt = me.settings.bot_username ? `@${me.settings.bot_username}` : 'this bot';
+    $('ma-promote-intro').textContent =
+      l === 'bn'
+        ? `আপনার চ্যানেলে ${botAt}-কে এডমিন করুন, তারপর ${me.settings.stars_per_join} ⭐/জয়েন রেটে (${me.settings.min_users}–${me.settings.max_users}) প্রমোট করুন।`
+        : `Add ${botAt} as admin in your channel, then promote at ${me.settings.stars_per_join} ⭐/join (${me.settings.min_users}–${me.settings.max_users} joins).`;
 
     // Earn
     $('ma-ref-link').textContent = me.user.ref_link;
@@ -319,6 +358,43 @@
     });
   }
 
+  async function loadChannelTasks() {
+    const container = $('ma-chtasks-list');
+    const retEl = $('ma-chtasks-retention');
+    try {
+      const data = await api('/channel-tasks');
+      const l = lang();
+      retEl.textContent =
+        l === 'bn'
+          ? `কমপক্ষে ${data.retention_days || 3} দিন থাকুন`
+          : `Keep joined ${data.retention_days || 3}d+`;
+      const tasks = data.tasks || [];
+      if (tasks.length === 0) {
+        container.innerHTML = `<div class="ma-muted">${esc(t('no_chtasks'))}</div>`;
+        return;
+      }
+      container.innerHTML = tasks
+        .map((c) => {
+          const actionHtml = c.completed
+            ? `<span class="ma-badge completed">✅ ${esc(t('completed'))}</span>`
+            : `<div class="ma-btn-row">
+                 <button type="button" class="ma-btn ma-btn-secondary ma-btn-sm" data-open-url="${esc(c.channel_invite_url)}">${esc(t('open_task'))}</button>
+                 <button type="button" class="ma-btn ma-btn-primary ma-btn-sm" data-claim-chtask="${c.id}">${esc(t('claim_task'))}</button>
+               </div>`;
+          return `<div class="ma-item-row">
+            <div class="ma-item-main">
+              <div class="ma-item-title">${esc(c.channel_title)}</div>
+              <div class="ma-item-sub">${esc(c.channel_username || '')} · <strong>+${esc(c.reward_coins_formatted)} 🪙</strong> · ${c.remaining_joins} left</div>
+            </div>
+            <div class="ma-item-right">${actionHtml}</div>
+          </div>`;
+        })
+        .join('');
+    } catch (err) {
+      container.innerHTML = `<div class="ma-muted">${esc(err.message)}</div>`;
+    }
+  }
+
   async function loadTasks() {
     const container = $('ma-tasks-list');
     try {
@@ -351,6 +427,72 @@
         .join('');
     } catch (err) {
       container.innerHTML = `<div class="ma-muted">${esc(err.message)}</div>`;
+    }
+  }
+
+  function updatePromoQuote() {
+    const me = state.me;
+    if (!me) return;
+    const joins = Number($('ma-promo-custom-joins').value || state.promoSelectedJoins || 0);
+    const quoteEl = $('ma-promo-quote');
+    const payBtn = $('ma-promo-pay-btn');
+    if (!Number.isInteger(joins) || joins < me.settings.min_users || joins > me.settings.max_users) {
+      quoteEl.textContent = `Enter ${me.settings.min_users}–${me.settings.max_users} joins`;
+      payBtn.disabled = true;
+      return;
+    }
+    const pkg = (me.settings.stars_packages || []).find((p) => Number(p.joins) === joins);
+    const disc = pkg ? Number(pkg.discount_pct || 0) : 0;
+    const stars = Math.max(1, Math.round(joins * me.settings.stars_per_join * (1 - disc / 100)));
+    quoteEl.textContent = `${joins} joins = ${stars} ⭐${disc > 0 ? ` (${disc}% discount)` : ''}`;
+    payBtn.disabled = false;
+    payBtn.textContent = `⭐ Pay ${stars} Telegram Stars`;
+  }
+
+  function renderPromoPackages() {
+    const me = state.me;
+    if (!me) return;
+    const pkgs = me.settings.stars_packages || [];
+    const perJoin = me.settings.stars_per_join || 2;
+    $('ma-promo-packages').innerHTML = pkgs
+      .map((p) => {
+        const stars = Math.max(1, Math.round(p.joins * perJoin * (1 - (p.discount_pct || 0) / 100)));
+        const active = Number(state.promoSelectedJoins) === Number(p.joins) ? ' active' : '';
+        return `<button type="button" class="ma-pkg-btn${active}" data-promo-pkg="${p.joins}">${p.joins} joins · ${stars} ⭐</button>`;
+      })
+      .join('');
+    updatePromoQuote();
+  }
+
+  async function loadMyCampaigns() {
+    const listEl = $('ma-my-campaigns');
+    try {
+      const data = await api('/promote/my-campaigns');
+      const rows = data.campaigns || [];
+      if (rows.length === 0) {
+        listEl.innerHTML = `<div class="ma-muted">${esc(t('no_campaigns'))}</div>`;
+        return;
+      }
+      listEl.innerHTML = rows
+        .map((c) => {
+          const toggleBtn =
+            c.status === 'active' || c.status === 'paused'
+              ? `<button type="button" class="ma-btn ma-btn-secondary ma-btn-sm" data-toggle-camp="${c.id}">${c.status === 'active' ? '⏸️ Pause' : '▶️ Resume'}</button>`
+              : '';
+          return `<div class="ma-item-row">
+            <div class="ma-item-main">
+              <div class="ma-item-title">#${c.id} · ${esc(c.channel_title || c.channel_username)}</div>
+              <div class="ma-item-sub">${c.delivered_joins}/${c.target_joins} joins · ${c.stars_paid} ⭐${c.replacement_slots > 0 ? ` · ${c.replacement_slots} repl` : ''}</div>
+            </div>
+            <div class="ma-item-right">
+              <span class="ma-badge ${esc(c.status)}">${esc(c.status)}</span>
+              ${toggleBtn}
+            </div>
+          </div>`;
+        })
+        .join('');
+    } catch (err) {
+      listEl.innerHTML = `<div class="ma-muted">${esc(err.message)}</div>`;
     }
   }
 
@@ -494,8 +636,9 @@
 
   function switchTab(tab) {
     state.activeTab = tab;
-    ['home', 'earn', 'wallet', 'history'].forEach((name) => {
-      $(`tab-${name}`).classList.toggle('hidden', name !== tab);
+    ['home', 'earn', 'promote', 'wallet', 'history'].forEach((name) => {
+      const panel = $(`tab-${name}`);
+      if (panel) panel.classList.toggle('hidden', name !== tab);
     });
     document.querySelectorAll('.ma-nav-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.tab === tab);
@@ -508,8 +651,12 @@
 
     haptic('light');
     if (tab === 'earn') {
+      loadChannelTasks();
       loadTasks();
       loadLeaderboard();
+    } else if (tab === 'promote') {
+      renderPromoPackages();
+      loadMyCampaigns();
     } else if (tab === 'wallet') {
       loadWithdrawals();
     } else if (tab === 'history') {
@@ -522,13 +669,21 @@
     state.me = me;
     if (!me.user.channel_verified) {
       const l = me.user.lang === 'bn' ? 'bn' : 'en';
+      const chs =
+        me.settings.unjoined_channels && me.settings.unjoined_channels.length > 0
+          ? me.settings.unjoined_channels
+          : me.settings.required_channels || [];
       showGate(
         '📢',
         l === 'bn' ? 'চ্যানেল সাবস্ক্রিপশন প্রয়োজন' : 'Channel Subscription Required',
         l === 'bn'
-          ? 'মিনি অ্যাপ ব্যবহার করতে আমাদের অফিসিয়াল টেলিগ্রাম চ্যানেলে যোগ দিন এবং যাচাই করুন।'
-          : 'Please join our official Telegram channel first, then tap Recheck.',
-        { showJoin: true, inviteUrl: me.settings.channel_invite_url || '' }
+          ? 'মিনি অ্যাপ ব্যবহার করতে নিচের সব প্রয়োজনীয় চ্যানেলে যোগ দিন এবং যাচাই করুন।'
+          : 'Please join all required Telegram channels below, then tap Recheck.',
+        {
+          showJoin: true,
+          inviteUrl: me.settings.channel_invite_url || '',
+          channels: chs,
+        }
       );
       return false;
     }
@@ -606,8 +761,12 @@
       state.me.user.lang = nextLang;
       renderMe();
       if (state.activeTab === 'earn') {
+        loadChannelTasks();
         loadTasks();
         loadLeaderboard();
+      } else if (state.activeTab === 'promote') {
+        renderPromoPackages();
+        loadMyCampaigns();
       } else if (state.activeTab === 'wallet') {
         loadWithdrawals();
       } else if (state.activeTab === 'history') {
@@ -661,6 +820,133 @@
       tg.openTelegramLink(shareUrl);
     } else {
       window.open(shareUrl, '_blank', 'noopener,noreferrer');
+    }
+  });
+
+  $('ma-chtasks-list').addEventListener('click', async (e) => {
+    const openBtn = e.target.closest('[data-open-url]');
+    if (openBtn) {
+      const url = openBtn.dataset.openUrl;
+      if (url && /^https?:\/\//i.test(url)) {
+        if (url.startsWith('https://t.me/') && tg && typeof tg.openTelegramLink === 'function') {
+          tg.openTelegramLink(url);
+        } else if (tg && typeof tg.openLink === 'function') {
+          tg.openLink(url);
+        } else {
+          window.open(url, '_blank', 'noopener,noreferrer');
+        }
+      }
+      return;
+    }
+    const claimBtn = e.target.closest('[data-claim-chtask]');
+    if (claimBtn) {
+      claimBtn.disabled = true;
+      try {
+        const res = await api(`/channel-tasks/${claimBtn.dataset.claimChtask}/claim`, { method: 'POST' });
+        state.me.wallet = res.wallet;
+        renderMe();
+        await loadChannelTasks();
+        haptic('success');
+        showToast(`+${res.reward_coins} 🪙`, 'success');
+      } catch (err) {
+        haptic('error');
+        showToast(err.message, 'error');
+        claimBtn.disabled = false;
+      }
+    }
+  });
+
+  $('ma-promo-verify-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('ma-promo-verify-btn');
+    const raw = $('ma-promo-channel-input').value.trim();
+    btn.disabled = true;
+    try {
+      const res = await api('/promote/verify-channel', { method: 'POST', body: { channel: raw } });
+      state.promoVerifiedChannel = res.channel;
+      const pkgs = state.me?.settings?.stars_packages || [];
+      state.promoSelectedJoins = pkgs[0]?.joins || state.me?.settings?.min_users || 20;
+      $('ma-promo-custom-joins').value = String(state.promoSelectedJoins);
+      $('ma-promo-verified-title').textContent = res.channel.channelTitle;
+      $('ma-promo-verified-sub').textContent = res.channel.channelUsername || res.channel.channelId;
+      $('ma-promo-verified-box').classList.remove('hidden');
+      renderPromoPackages();
+      haptic('success');
+    } catch (err) {
+      $('ma-promo-verified-box').classList.add('hidden');
+      state.promoVerifiedChannel = null;
+      haptic('error');
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('ma-promo-packages').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-promo-pkg]');
+    if (!btn) return;
+    state.promoSelectedJoins = Number(btn.dataset.promoPkg);
+    $('ma-promo-custom-joins').value = String(state.promoSelectedJoins);
+    renderPromoPackages();
+    haptic('light');
+  });
+
+  $('ma-promo-custom-joins').addEventListener('input', () => {
+    state.promoSelectedJoins = Number($('ma-promo-custom-joins').value || 0);
+    renderPromoPackages();
+  });
+
+  $('ma-promo-pay-btn').addEventListener('click', async () => {
+    if (!state.promoVerifiedChannel) return;
+    const joins = Number($('ma-promo-custom-joins').value || state.promoSelectedJoins || 0);
+    const btn = $('ma-promo-pay-btn');
+    btn.disabled = true;
+    try {
+      const res = await api('/promote/create-invoice', {
+        method: 'POST',
+        body: {
+          channel: state.promoVerifiedChannel.channelUsername || state.promoVerifiedChannel.channelInviteUrl,
+          target_joins: joins,
+        },
+      });
+      if (tg && typeof tg.openInvoice === 'function' && res.invoice_link) {
+        tg.openInvoice(res.invoice_link, async (status) => {
+          if (status === 'paid') {
+            haptic('success');
+            showToast('Payment successful! Campaign activated.', 'success');
+            $('ma-promo-verified-box').classList.add('hidden');
+            state.promoVerifiedChannel = null;
+            await loadMyCampaigns();
+          } else if (status === 'cancelled') {
+            showToast('Payment cancelled.', 'info');
+          } else if (status === 'failed') {
+            showToast('Payment failed.', 'error');
+          }
+          btn.disabled = false;
+        });
+      } else {
+        showToast('Open inside Telegram to complete Stars invoice.', 'info');
+        btn.disabled = false;
+      }
+    } catch (err) {
+      haptic('error');
+      showToast(err.message, 'error');
+      btn.disabled = false;
+    }
+  });
+
+  $('ma-my-campaigns').addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-toggle-camp]');
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      await api(`/promote/campaigns/${btn.dataset.toggleCamp}/toggle`, { method: 'POST' });
+      haptic('success');
+      await loadMyCampaigns();
+    } catch (err) {
+      haptic('error');
+      showToast(err.message, 'error');
+      btn.disabled = false;
     }
   });
 

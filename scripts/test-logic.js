@@ -42,6 +42,11 @@ const {
 const {
   registerOrTouchUser,
   completeOnboardingAndReward,
+  parseReferralCodeFromPayload,
+  extractStartPayloadFromContext,
+  ensureOfficialReferrerUser,
+  getUserReferralStats,
+  getRecentReferralDiagnostics,
 } = require('../bot/referral');
 const { encryptSecret, decryptSecret, maskToken } = require('../services/secrets');
 const {
@@ -61,6 +66,19 @@ const {
 } = require('../services/totp');
 const { validateBroadcastHtml } = require('../services/broadcast');
 const { verifyTelegramInitData } = require('../miniapp/routes');
+const { verifyUserChannels } = require('../services/channelCheck');
+const {
+  calculateStarsPrice,
+  createStarsOrder,
+  validatePreCheckoutQuery,
+  handleSuccessfulPayment,
+  listPromotedChannelTasksForUser,
+  verifyAndClaimChannelCampaign,
+  clawbackJoinAndFreeSlot,
+  runRetentionChecks,
+  refundStarsOrder,
+  getStarsDashboardStats,
+} = require('../services/stars');
 
 seedDefaults();
 
@@ -496,9 +514,480 @@ async function main() {
     saveSettings({ admin_ip_allowlist: '' });
   });
 
-  test('35. Final ledger consistency passes for every user in database', () => {
+  // ── Part 1: Referral Fix & Diagnostics ─────────────────────────────────────
+  test('35. Start payload extraction works in bot.use context & parses formats', () => {
+    // Simulate Telegraf ctx inside bot.use() before bot.start() sets ctx.startPayload
+    const ctxInUse = { message: { text: '/start rAbC234' } };
+    assert.strictEqual(extractStartPayloadFromContext(ctxInUse), 'rAbC234');
+    assert.strictEqual(extractStartPayloadFromContext({ message: { text: '/start@MyBot ref_xy7890' } }), 'ref_xy7890');
+    assert.strictEqual(extractStartPayloadFromContext({ startPayload: 'r9988aa' }), 'r9988aa');
+
+    assert.strictEqual(parseReferralCodeFromPayload('rAbC234').code, 'abc234');
+    assert.strictEqual(parseReferralCodeFromPayload('ref_xy7890').code, 'xy7890');
+    assert.strictEqual(parseReferralCodeFromPayload('plain6').code, 'plain6');
+    assert.strictEqual(parseReferralCodeFromPayload('bad!payload').reason, 'payload_invalid');
+  });
+
+  test('36. Official admin referrer provisioning & attribution end-to-end', () => {
+    const official = ensureOfficialReferrerUser();
+    assert.ok(official && official.id);
+    assert.strictEqual(official.is_verified, 1);
+    assert.ok(official.ref_code.length >= 6);
+
+    const balBefore = getWallet(official.id).balance_units;
+    const { user: newbie, isNew, referralStatus } = registerOrTouchUser(
+      { id: 3001, username: 'newbie3001', first_name: 'Newbie' },
+      `r${official.ref_code}`,
+      'bot'
+    );
+    assert.strictEqual(isNew, true);
+    assert.strictEqual(referralStatus, 'pending');
+    assert.strictEqual(newbie.referred_by, official.id);
+
+    const statsPending = getUserReferralStats(official.id);
+    assert.strictEqual(statsPending.pending, 1);
+
+    const comp = completeOnboardingAndReward(3001);
+    assert.strictEqual(comp.rewarded, true);
+    const expectedDelta = coinsToUnits(25) + (comp.rankUp && comp.rankUp.rankedUp ? comp.rankUp.bonusUnits : 0);
+    assert.strictEqual(getWallet(official.id).balance_units, balBefore + expectedDelta);
+
+    const statsDone = getUserReferralStats(official.id);
+    assert.strictEqual(statsDone.successful, 1);
+    assert.strictEqual(statsDone.pending, 0);
+  });
+
+  test('37. Referral rejection reasons logged cleanly in referral_logs', () => {
+    registerOrTouchUser({ id: 3002, first_name: 'UnverifiedRef' }, '', 'bot');
+    const unverifiedRef = getDb().prepare(`SELECT * FROM users WHERE id = 3002`).get();
+
+    // Missing referrer
+    registerOrTouchUser({ id: 3003, first_name: 'BadRef' }, 'rzzzz99', 'bot');
+    // Invalid payload
+    registerOrTouchUser({ id: 3004, first_name: 'BadPay' }, 'r!!', 'bot');
+    // Require verified referrer gate
+    saveSettings({ require_verified_referrer: 'true' });
+    registerOrTouchUser({ id: 3005, first_name: 'BlockedByUnver' }, `r${unverifiedRef.ref_code}`, 'bot');
+    saveSettings({ require_verified_referrer: 'false' });
+
+    const diag = getRecentReferralDiagnostics({ limit: 50 });
+    const reasons = new Set(diag.summary.map((s) => s.reason));
+    assert.ok(reasons.has('referrer_not_found'));
+    assert.ok(reasons.has('payload_invalid'));
+    assert.ok(reasons.has('referrer_not_verified'));
+  });
+
+  // ── Part 2: Strict Multi-Channel Verification & Failure Visibility ───────────
+  await testAsync('38. Multi-channel verification requires ALL channels and surfaces API errors', async () => {
+    saveSettings({
+      channel_username: '@primary_ch',
+      channel_invite_url: 'https://t.me/primary_ch',
+      required_channels_json: JSON.stringify([
+        { chat_id: '-100999888777', invite_url: 'https://t.me/+ExtraChan', label: 'VIP Group' },
+      ]),
+    });
+
+    const recordedWarnings = [];
+    const mockBotMgr = {
+      setChannelCheckResult(chatId, ok, err) {
+        recordedWarnings.push({ chatId, ok, err });
+      },
+    };
+
+    registerOrTouchUser({ id: 3101, first_name: 'MultiChanUser' });
+    let userRow = getDb().prepare(`SELECT * FROM users WHERE id = 3101`).get();
+
+    // Case A: joined ch1, left ch2 -> unverified
+    const partialTelegram = {
+      async getChatMember(chatId) {
+        if (chatId === '@primary_ch') return { status: 'member' };
+        return { status: 'left' };
+      },
+    };
+    const resPartial = await verifyUserChannels({ user: userRow, telegram: partialTelegram, botManager: mockBotMgr, force: true });
+    assert.strictEqual(resPartial.joined, false);
+    assert.strictEqual(resPartial.unjoined.length, 1);
+    assert.strictEqual(resPartial.unjoined[0].chat_id, '-100999888777');
+    assert.strictEqual(completeOnboardingAndReward(3101, { channelsVerified: false }).pendingVerification, true);
+
+    // Case B: Telegram API error (bot not admin) -> surfaces error and keeps is_verified = 0
+    const errTelegram = {
+      async getChatMember(chatId) {
+        if (chatId === '@primary_ch') return { status: 'member' };
+        const e = new Error('Forbidden: member list is inaccessible');
+        e.response = { description: 'Forbidden: member list is inaccessible' };
+        throw e;
+      },
+    };
+    userRow = getDb().prepare(`SELECT * FROM users WHERE id = 3101`).get();
+    const resErr = await verifyUserChannels({ user: userRow, telegram: errTelegram, botManager: mockBotMgr, force: true });
+    assert.strictEqual(resErr.ok, false);
+    assert.strictEqual(resErr.joined, false);
+    assert.strictEqual(resErr.errors.length, 1);
+    assert.ok(recordedWarnings.some((w) => !w.ok && String(w.err).includes('administrator')));
+
+    // Case C: joined ALL channels -> verified!
+    const allJoinedTelegram = {
+      async getChatMember() {
+        return { status: 'member' };
+      },
+    };
+    userRow = getDb().prepare(`SELECT * FROM users WHERE id = 3101`).get();
+    const resOk = await verifyUserChannels({ user: userRow, telegram: allJoinedTelegram, botManager: mockBotMgr, force: true });
+    assert.strictEqual(resOk.ok, true);
+    assert.strictEqual(resOk.joined, true);
+    userRow = getDb().prepare(`SELECT * FROM users WHERE id = 3101`).get();
+    assert.strictEqual(userRow.is_verified, 1);
+
+    // Case D: User leaves ch2 later -> recheck resets is_verified = 0 and blocks bonus, task, withdrawal
+    const resLeftLater = await verifyUserChannels({ user: userRow, telegram: partialTelegram, botManager: mockBotMgr, force: true });
+    assert.strictEqual(resLeftLater.joined, false);
+    userRow = getDb().prepare(`SELECT * FROM users WHERE id = 3101`).get();
+    assert.strictEqual(userRow.is_verified, 0);
+    assert.throws(() => claimDailyBonus(3101), (e) => e.code === 'CHANNEL_NOT_VERIFIED');
+    getDb()
+      .prepare(`UPDATE users SET payment_method = 'bkash', payment_number = '01755556666', upi_id = 'bKash: 01755556666' WHERE id = 3101`)
+      .run();
+    adminAdjustBalance({ userId: 3101, action: 'add', coins: 5000, reason: 'Channel gate test' });
+    assert.throws(() => createWithdrawalRequest({ userId: 3101, amountTaka: 25 }), (e) => e.code === 'CHANNEL_NOT_VERIFIED');
+
+    // Clear required channels after test
+    saveSettings({ channel_username: '', channel_invite_url: '', required_channels_json: '[]' });
+  });
+
+  // ── Part 3: Telegram Stars (XTR) Channel Promotion Marketplace ─────────────
+  test('39. Stars price calculation with package discounts & bounds', () => {
+    saveSettings({
+      stars_enabled: 'true',
+      stars_per_join: '2',
+      reward_coins_per_join: '20',
+      min_users: '10',
+      max_users: '500',
+      stars_packages: JSON.stringify([
+        { joins: 20, discount_pct: 0 },
+        { joins: 100, discount_pct: 10 },
+      ]),
+    });
+
+    const p20 = calculateStarsPrice(20);
+    assert.strictEqual(p20.starsAmount, 40);
+    assert.strictEqual(p20.rewardUnitsPerJoin, coinsToUnits(20));
+
+    const p100 = calculateStarsPrice(100);
+    assert.strictEqual(p100.discountPct, 10);
+    assert.strictEqual(p100.starsAmount, 180); // 200 * 0.9
+
+    assert.throws(() => calculateStarsPrice(5)); // below min_users=10
+    assert.throws(() => calculateStarsPrice(600)); // above max_users=500
+  });
+
+  test('40. Stars order creation, pre_checkout_query validation & payment idempotency', () => {
+    registerOrTouchUser({ id: 4001, username: 'owner4001', first_name: 'Owner' });
+    const channelInfo = {
+      channelId: '-100555111222',
+      channelUsername: '@promo_chan_1',
+      channelTitle: 'Promo Channel 1',
+      channelInviteUrl: 'https://t.me/promo_chan_1',
+    };
+
+    const { order, invoice } = createStarsOrder({
+      ownerUserId: 4001,
+      channelInfo,
+      targetJoins: 20,
+    });
+    assert.strictEqual(invoice.currency, 'XTR');
+    assert.strictEqual(invoice.provider_token, '');
+    assert.strictEqual(order.stars_amount, 40);
+
+    // Pre-checkout rejects tampered currency, owner, or amount
+    assert.strictEqual(
+      validatePreCheckoutQuery({
+        fromUserId: 4001,
+        payloadRaw: invoice.payload,
+        currency: 'USD',
+        totalAmount: 40,
+      }).ok,
+      false
+    );
+    assert.strictEqual(
+      validatePreCheckoutQuery({
+        fromUserId: 9999,
+        payloadRaw: invoice.payload,
+        currency: 'XTR',
+        totalAmount: 40,
+      }).ok,
+      false
+    );
+    assert.strictEqual(
+      validatePreCheckoutQuery({
+        fromUserId: 4001,
+        payloadRaw: invoice.payload,
+        currency: 'XTR',
+        totalAmount: 1,
+      }).ok,
+      false
+    );
+    assert.strictEqual(
+      validatePreCheckoutQuery({
+        fromUserId: 4001,
+        payloadRaw: invoice.payload,
+        currency: 'XTR',
+        totalAmount: 40,
+      }).ok,
+      true
+    );
+
+    // Successful payment activates campaign
+    const payRes1 = handleSuccessfulPayment({
+      fromUserId: 4001,
+      payment: {
+        telegram_payment_charge_id: 'tg_charge_001',
+        provider_payment_charge_id: 'prov_001',
+        currency: 'XTR',
+        total_amount: 40,
+        invoice_payload: invoice.payload,
+      },
+    });
+    assert.strictEqual(payRes1.ok, true);
+    assert.strictEqual(payRes1.alreadyProcessed, false);
+    assert.strictEqual(payRes1.campaign.status, 'active');
+
+    // Duplicate delivery with same charge_id is idempotent
+    const payResDup = handleSuccessfulPayment({
+      fromUserId: 4001,
+      payment: {
+        telegram_payment_charge_id: 'tg_charge_001',
+        currency: 'XTR',
+        total_amount: 40,
+        invoice_payload: invoice.payload,
+      },
+    });
+    assert.strictEqual(payResDup.alreadyProcessed, true);
+    assert.strictEqual(payResDup.campaign.id, payRes1.campaign.id);
+  });
+
+  await testAsync('41. Channel tasks: owner blocked, atomic join cap, 1 reward per channel ever', async () => {
+    registerOrTouchUser({ id: 4010, first_name: 'SmallOwner' });
+    registerOrTouchUser({ id: 4011, first_name: 'Joiner1' });
+    registerOrTouchUser({ id: 4012, first_name: 'Joiner2' });
+    registerOrTouchUser({ id: 4013, first_name: 'Joiner3' });
+
+    // Create 2-join campaign via direct order + payment (temporarily allow min_users=2)
+    saveSettings({ min_users: '2' });
+    const { invoice } = createStarsOrder({
+      ownerUserId: 4010,
+      channelInfo: {
+        channelId: '-100777000111',
+        channelUsername: '@small_cap_ch',
+        channelTitle: 'Small Cap',
+        channelInviteUrl: 'https://t.me/small_cap_ch',
+      },
+      targetJoins: 2,
+    });
+    const { campaign } = handleSuccessfulPayment({
+      fromUserId: 4010,
+      payment: {
+        telegram_payment_charge_id: 'tg_charge_cap_1',
+        currency: 'XTR',
+        total_amount: invoice.prices[0].amount,
+        invoice_payload: invoice.payload,
+      },
+    });
+    saveSettings({ min_users: '10' });
+
+    // Owner should not see own campaign in tasks and cannot claim it
+    assert.strictEqual(listPromotedChannelTasksForUser(4010).some((t) => t.id === campaign.id), false);
+    const mockTgJoined = {
+      async getChatMember() {
+        return { status: 'member' };
+      },
+    };
+    await assert.rejects(() =>
+      verifyAndClaimChannelCampaign({ userId: 4010, campaignId: campaign.id, telegram: mockTgJoined })
+    );
+
+    // Joiner1 & Joiner2 succeed and campaign completes at 2/2
+    const j1 = await verifyAndClaimChannelCampaign({ userId: 4011, campaignId: campaign.id, telegram: mockTgJoined });
+    assert.strictEqual(j1.alreadyCompleted, false);
+    assert.strictEqual(j1.rewardUnits, coinsToUnits(20));
+    assert.strictEqual(getWallet(4011).balance_units, coinsToUnits(20));
+
+    // Re-claiming same campaign is idempotent
+    const j1Dup = await verifyAndClaimChannelCampaign({ userId: 4011, campaignId: campaign.id, telegram: mockTgJoined });
+    assert.strictEqual(j1Dup.alreadyCompleted, true);
+    assert.strictEqual(getWallet(4011).balance_units, coinsToUnits(20));
+
+    const j2 = await verifyAndClaimChannelCampaign({ userId: 4012, campaignId: campaign.id, telegram: mockTgJoined });
+    assert.strictEqual(j2.campaignCompleted, true);
+    assert.strictEqual(j2.campaign.status, 'completed');
+
+    // Joiner3 rejected because campaign hit target_joins=2
+    await assert.rejects(() =>
+      verifyAndClaimChannelCampaign({ userId: 4013, campaignId: campaign.id, telegram: mockTgJoined })
+    );
+  });
+
+  await testAsync('42. Retention clawback: deducts balance, creates debt/flag on spend, reactivates slot', async () => {
+    // Joiner1 (4011) still has 20 coins -> full clawback, no debt, reactivates completed campaign!
+    const campRow = getDb().prepare(`SELECT * FROM campaigns WHERE channel_id = '-100777000111'`).get();
+    const join1 = getDb()
+      .prepare(`SELECT * FROM campaign_joins WHERE campaign_id = ? AND user_id = 4011`)
+      .get(campRow.id);
+    // Backdate verified_at by 1 hour so retention checker picks it up
+    getDb()
+      .prepare(`UPDATE campaign_joins SET verified_at = ? WHERE campaign_id = ?`)
+      .run(Date.now() - 3600 * 1000, campRow.id);
+
+    // Joiner2 (4012) spends 15 coins (via admin_debit) before leaving -> only 5 coins remain, 15 debt + flagged
+    adminAdjustBalance({ userId: 4012, action: 'deduct', coins: 15, reason: 'Spent before leaving' });
+
+    const mockRetentionTg = {
+      async getChatMember(chatId, userId) {
+        if (userId === 4011 || userId === 4012) return { status: 'left' };
+        return { status: 'member' };
+      },
+    };
+    const retRes = await runRetentionChecks(mockRetentionTg);
+    assert.strictEqual(retRes.left, 2);
+
+    assert.strictEqual(getWallet(4011).balance_units, 0);
+    assert.strictEqual(getWallet(4011).debt_units, 0);
+
+    // Joiner2 had 5 coins -> balance becomes 0, debt = 15 coins, is_flagged = 1
+    assert.strictEqual(getWallet(4012).balance_units, 0);
+    assert.strictEqual(getWallet(4012).debt_units, coinsToUnits(15));
+    const u4012 = getDb().prepare(`SELECT * FROM users WHERE id = 4012`).get();
+    assert.strictEqual(u4012.is_flagged, 1);
+
+    // Campaign reactivated from completed -> active with delivered_joins = 0 and replacement_slots = 2
+    const campAfter = getDb().prepare(`SELECT * FROM campaigns WHERE id = ?`).get(campRow.id);
+    assert.strictEqual(campAfter.status, 'active');
+    assert.strictEqual(campAfter.delivered_joins, 0);
+    assert.strictEqual(campAfter.replacement_slots, 2);
+
+    // Joiner1 cannot re-farm the same channel even after reactivation
+    const mockJoined = { async getChatMember() { return { status: 'member' }; } };
+    const refarmAttempt = await verifyAndClaimChannelCampaign({
+      userId: 4011,
+      campaignId: campRow.id,
+      telegram: mockJoined,
+    });
+    assert.strictEqual(refarmAttempt.alreadyCompleted, true);
+    assert.strictEqual(getWallet(4011).balance_units, 0);
+  });
+
+  await testAsync('43. Daily channel task cap enforced cleanly', async () => {
+    saveSettings({ daily_channel_task_cap: '1', min_users: '5' });
+    registerOrTouchUser({ id: 4020, first_name: 'CapWorker' });
+    const { invoice: invA } = createStarsOrder({
+      ownerUserId: 4001,
+      channelInfo: {
+        channelId: '-100888000001',
+        channelUsername: '@cap_ch_1',
+        channelTitle: 'Cap 1',
+        channelInviteUrl: 'https://t.me/cap_ch_1',
+      },
+      targetJoins: 5,
+    });
+    const { campaign: campA } = handleSuccessfulPayment({
+      fromUserId: 4001,
+      payment: {
+        telegram_payment_charge_id: 'tg_cap_a',
+        currency: 'XTR',
+        total_amount: invA.prices[0].amount,
+        invoice_payload: invA.payload,
+      },
+    });
+    const { invoice: invB } = createStarsOrder({
+      ownerUserId: 4001,
+      channelInfo: {
+        channelId: '-100888000002',
+        channelUsername: '@cap_ch_2',
+        channelTitle: 'Cap 2',
+        channelInviteUrl: 'https://t.me/cap_ch_2',
+      },
+      targetJoins: 5,
+    });
+    const { campaign: campB } = handleSuccessfulPayment({
+      fromUserId: 4001,
+      payment: {
+        telegram_payment_charge_id: 'tg_cap_b',
+        currency: 'XTR',
+        total_amount: invB.prices[0].amount,
+        invoice_payload: invB.payload,
+      },
+    });
+
+    const mockTg = { async getChatMember() { return { status: 'member' }; } };
+    await verifyAndClaimChannelCampaign({ userId: 4020, campaignId: campA.id, telegram: mockTg });
+    await assert.rejects(
+      () => verifyAndClaimChannelCampaign({ userId: 4020, campaignId: campB.id, telegram: mockTg }),
+      /Daily channel task limit/
+    );
+    saveSettings({ daily_channel_task_cap: '20', min_users: '10' });
+  });
+
+  await testAsync('44. Paid payment mismatch creates paid_needs_attention & 0-join refund succeeds', async () => {
+    const { order: badOrder, invoice: badInv } = createStarsOrder({
+      ownerUserId: 4001,
+      channelInfo: {
+        channelId: '-100999000111',
+        channelUsername: '@refund_ch',
+        channelTitle: 'Refund Test Channel',
+        channelInviteUrl: 'https://t.me/refund_ch',
+      },
+      targetJoins: 20,
+    });
+
+    // Simulate payment where another campaign already blocked activation OR amount mismatch
+    const attentionRes = handleSuccessfulPayment({
+      fromUserId: 4001,
+      payment: {
+        telegram_payment_charge_id: 'tg_charge_mismatch',
+        currency: 'XTR',
+        total_amount: 10, // mismatch (expected 40)
+        invoice_payload: badInv.payload,
+      },
+    });
+    assert.strictEqual(attentionRes.needsAttention, true);
+    assert.strictEqual(attentionRes.order.status, 'paid_needs_attention');
+
+    // Refund order with 0 delivered joins
+    let refundApiArgs = null;
+    const mockRefundTg = {
+      async callApi(method, params) {
+        if (method === 'refundStarPayment') refundApiArgs = params;
+        return true;
+      },
+    };
+    const refunded = await refundStarsOrder({
+      orderId: badOrder.order_id,
+      telegram: mockRefundTg,
+      reason: 'Amount mismatch recovery',
+    });
+    assert.strictEqual(refunded.status, 'refunded');
+    assert.deepStrictEqual(refundApiArgs, {
+      user_id: 4001,
+      telegram_payment_charge_id: 'tg_charge_mismatch',
+    });
+
+    // Cannot refund an order whose campaign already delivered joins (>0)
+    const campWithJoins = getDb()
+      .prepare(`SELECT order_id FROM campaigns WHERE delivered_joins > 0 LIMIT 1`)
+      .get();
+    assert.ok(campWithJoins);
+    await assert.rejects(() =>
+      refundStarsOrder({ orderId: campWithJoins.order_id, telegram: mockRefundTg, reason: 'Should fail' })
+    );
+
+    const stats = getStarsDashboardStats(Date.now() - 86400000);
+    assert.ok(stats.totalStarsEarned > 0);
+    assert.strictEqual(stats.totalStarsRefunded, 40);
+  });
+
+  test('45. Final ledger consistency passes for every user in database', () => {
     const users = getDb().prepare(`SELECT id FROM users`).all();
-    assert.ok(users.length >= 6);
+    assert.ok(users.length >= 12);
     for (const u of users) {
       const check = verifyLedgerConsistency(u.id);
       assert.strictEqual(check.consistent, true, `Ledger mismatch for user ${u.id}`);
@@ -510,7 +999,7 @@ async function main() {
     if (fs.existsSync(TEST_DB + suffix)) fs.unlinkSync(TEST_DB + suffix);
   }
 
-  console.log(`\nAll ${passed}/35 tests passed.`);
+  console.log(`\nAll ${passed}/45 tests passed.`);
 }
 
 main().catch((err) => {

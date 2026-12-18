@@ -301,6 +301,13 @@ html, body {
   margin-top: 2px;
 }
 
+.ma-stat-sub {
+  font-size: 10.5px;
+  color: var(--ma-warning);
+  font-weight: 600;
+  margin-top: 2px;
+}
+
 .ma-ref-box {
   background: var(--ma-bg);
   border: 1px dashed var(--ma-border);
@@ -475,7 +482,8 @@ html, body {
 }
 
 input[type="tel"],
-input[type="number"] {
+input[type="number"],
+input[type="text"] {
   width: 100%;
   min-height: 44px;
   padding: 10px 12px;
@@ -484,6 +492,45 @@ input[type="number"] {
   background: var(--ma-bg);
   color: var(--ma-text);
   font-size: 15px;
+}
+
+.ma-promo-verified {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ma-border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ma-pkg-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.ma-pkg-btn {
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--ma-border);
+  background: var(--ma-bg);
+  color: var(--ma-text);
+  font-weight: 700;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.ma-pkg-btn.active {
+  border-color: var(--ma-accent);
+  background: rgba(99, 102, 241, 0.14);
+  color: var(--ma-accent);
+}
+
+.ma-promo-quote {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ma-accent);
 }
 
 .ma-input-group {
@@ -568,6 +615,10 @@ input[type="number"] {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
+}
+
+.ma-bottom-nav.has-promote {
+  grid-template-columns: repeat(5, 1fr);
 }
 
 .ma-nav-btn {

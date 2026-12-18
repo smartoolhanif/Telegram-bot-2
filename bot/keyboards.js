@@ -13,8 +13,24 @@ function joinChannelKeyboard(channelInviteUrl, lang = 'en') {
   return { inline_keyboard: rows };
 }
 
+function joinChannelsKeyboard(channels = [], lang = 'en') {
+  const rows = [];
+  for (const ch of channels || []) {
+    if (ch && ch.invite_url) {
+      const label = ch.label && !ch.label.startsWith('-100') ? ch.label : '';
+      const text = label
+        ? t(lang, `📢 Join ${label}`, `📢 যোগ দিন: ${label}`)
+        : t(lang, '📢 Join Channel', '📢 চ্যানেলে যোগ দিন');
+      rows.push([{ text: text.slice(0, 60), url: ch.invite_url }]);
+    }
+  }
+  rows.push([{ text: t(lang, '✅ I Have Joined – Recheck', '✅ যোগ দিয়েছি – যাচাই করুন'), callback_data: 'recheck' }]);
+  return { inline_keyboard: rows };
+}
+
 function mainMenuKeyboard(opts = {}) {
-  const { lang = 'en', miniappUrl = '' } = typeof opts === 'string' ? { lang: opts } : opts || {};
+  const { lang = 'en', miniappUrl = '', starsEnabled = true } =
+    typeof opts === 'string' ? { lang: opts } : opts || {};
   const rows = [
     [
       { text: t(lang, '👥 Refer & Earn', '👥 রেফার ও আয়'), callback_data: 'menu:refer' },
@@ -25,11 +41,17 @@ function mainMenuKeyboard(opts = {}) {
       { text: t(lang, '🎁 Daily Bonus', '🎁 দৈনিক বোনাস'), callback_data: 'menu:daily' },
     ],
     [
+      { text: t(lang, '📢 Channel Tasks', '📢 চ্যানেল টাস্ক'), callback_data: 'menu:chtasks' },
       { text: t(lang, '📋 Tasks', '📋 টাস্ক ও মিশন'), callback_data: 'menu:tasks' },
-      { text: t(lang, '🏆 Leaderboard', '🏆 লিডারবোর্ড'), callback_data: 'menu:leaderboard' },
     ],
     [
+      { text: t(lang, '🏆 Leaderboard', '🏆 লিডারবোর্ড'), callback_data: 'menu:leaderboard' },
       { text: t(lang, '👥 My Referrals', '👥 আমার রেফারেল'), callback_data: 'refer:list:1' },
+    ],
+    [
+      ...(starsEnabled
+        ? [{ text: t(lang, '📣 Promote Channel', '📣 চ্যানেল প্রমোট'), callback_data: 'menu:promote' }]
+        : []),
       { text: t(lang, '❓ Help & Support', '❓ সাহায্য ও সাপোর্ট'), callback_data: 'menu:help' },
     ],
     [{ text: '🌐 বাংলা / English', callback_data: 'menu:lang' }],
@@ -339,8 +361,116 @@ function langKeyboard(currentLang = 'en') {
   };
 }
 
+function channelTasksListKeyboard(campaigns, lang = 'en') {
+  const rows = [];
+  for (const camp of campaigns) {
+    const title = camp.channel_title || camp.channel_username || 'Channel';
+    const prefix = camp.completed ? '✅ ' : '📢 ';
+    const suffix = camp.completed ? '' : ` (+${camp.reward_coins_formatted})`;
+    rows.push([
+      {
+        text: `${prefix}${title}${suffix}`.slice(0, 52),
+        callback_data: `chtask:view:${camp.id}`,
+      },
+    ]);
+  }
+  rows.push([{ text: t(lang, '🏠 Main Menu', '🏠 মেইন মেনু'), callback_data: 'menu:main' }]);
+  return { inline_keyboard: rows };
+}
+
+function channelTaskDetailKeyboard(camp, lang = 'en') {
+  const rows = [];
+  if (camp.channel_invite_url) {
+    rows.push([{ text: t(lang, '📢 Join Channel', '📢 চ্যানেলে যোগ দিন'), url: camp.channel_invite_url }]);
+  }
+  if (!camp.completed) {
+    rows.push([
+      {
+        text: t(lang, '✅ Verify & Claim Reward', '✅ যাচাই করে বোনাস নিন'),
+        callback_data: `chtask:claim:${camp.id}`,
+      },
+    ]);
+  }
+  rows.push([
+    { text: t(lang, '⬅️ Channel Tasks', '⬅️ চ্যানেল টাস্ক'), callback_data: 'menu:chtasks' },
+    { text: t(lang, '🏠 Main Menu', '🏠 মেইন মেনু'), callback_data: 'menu:main' },
+  ]);
+  return { inline_keyboard: rows };
+}
+
+function promoteMenuKeyboard(lang = 'en') {
+  return {
+    inline_keyboard: [
+      [{ text: t(lang, '🚀 Promote a Channel', '🚀 চ্যানেল প্রমোট করুন'), callback_data: 'promo:new' }],
+      [{ text: t(lang, '📊 My Campaigns', '📊 আমার ক্যাম্পেইন'), callback_data: 'promo:mine' }],
+      [{ text: t(lang, '🏠 Main Menu', '🏠 মেইন মেনু'), callback_data: 'menu:main' }],
+    ],
+  };
+}
+
+function promotePackagesKeyboard(packages, minUsers, maxUsers, starsPerJoin, lang = 'en') {
+  const rows = [];
+  for (const pkg of packages) {
+    const base = pkg.joins * starsPerJoin;
+    const stars = Math.max(1, Math.round(base * (1 - (pkg.discount_pct || 0) / 100)));
+    const discText = pkg.discount_pct > 0 ? ` (-${pkg.discount_pct}%)` : '';
+    rows.push([
+      {
+        text: `⭐ ${pkg.joins} Joins — ${stars} Stars${discText}`,
+        callback_data: `promo:pkg:${pkg.joins}`,
+      },
+    ]);
+  }
+  rows.push([
+    {
+      text: t(lang, `⌨️ Custom (${minUsers}–${maxUsers} joins)`, `⌨️ কাস্টম (${minUsers}–${maxUsers})`),
+      callback_data: 'promo:custom',
+    },
+  ]);
+  rows.push([
+    { text: t(lang, '✖️ Cancel', '✖️ বাতিল'), callback_data: 'menu:promote' },
+  ]);
+  return { inline_keyboard: rows };
+}
+
+function promoteConfirmKeyboard(token, starsAmount, lang = 'en') {
+  return {
+    inline_keyboard: [
+      [
+        {
+          text: t(lang, `⭐ Pay ${starsAmount} Stars`, `⭐ ${starsAmount} স্টার পে করুন`),
+          callback_data: `promo:pay:${token}`,
+        },
+      ],
+      [
+        { text: t(lang, '✖️ Cancel', '✖️ বাতিল'), callback_data: 'menu:promote' },
+      ],
+    ],
+  };
+}
+
+function myCampaignsKeyboard(campaigns, lang = 'en') {
+  const rows = [];
+  for (const c of campaigns) {
+    if (c.status === 'active' || c.status === 'paused') {
+      const label =
+        c.status === 'active'
+          ? t(lang, `⏸️ Pause #${c.id} (${c.channel_username || c.channel_title})`, `⏸️ থামান #${c.id}`)
+          : t(lang, `▶️ Resume #${c.id} (${c.channel_username || c.channel_title})`, `▶️ চালু করুন #${c.id}`);
+      rows.push([{ text: label.slice(0, 52), callback_data: `promo:toggle:${c.id}` }]);
+    }
+  }
+  rows.push([{ text: t(lang, '🚀 Promote New Channel', '🚀 নতুন চ্যানেল প্রমোট'), callback_data: 'promo:new' }]);
+  rows.push([
+    { text: t(lang, '⬅️ Back', '⬅️ পেছনে'), callback_data: 'menu:promote' },
+    { text: t(lang, '🏠 Main Menu', '🏠 মেইন মেনু'), callback_data: 'menu:main' },
+  ]);
+  return { inline_keyboard: rows };
+}
+
 module.exports = {
   joinChannelKeyboard,
+  joinChannelsKeyboard,
   mainMenuKeyboard,
   referKeyboard,
   walletKeyboard,
@@ -360,4 +490,10 @@ module.exports = {
   tasksListKeyboard,
   taskDetailKeyboard,
   langKeyboard,
+  channelTasksListKeyboard,
+  channelTaskDetailKeyboard,
+  promoteMenuKeyboard,
+  promotePackagesKeyboard,
+  promoteConfirmKeyboard,
+  myCampaignsKeyboard,
 };

@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { Telegraf } = require('telegraf');
 const { DATA_DIR, ensureDataDir } = require('../database/db');
-const { getSetting, saveSettings } = require('../services/settings');
+const { getSetting, saveSettings, getRequiredChannels } = require('../services/settings');
 const { registerBotHandlers, explainChannelError } = require('./handlers');
 
 const LOCK_PATH = path.join(DATA_DIR, 'polling.lock');
@@ -19,6 +19,7 @@ class BotManager {
     this.lastError = null;
     this.channelOk = null;
     this.lastChannelError = null;
+    this.channelErrors = new Map();
     this.retryCount = 0;
     this.retryTimer = null;
     this.lockHeartbeatTimer = null;
@@ -29,20 +30,46 @@ class BotManager {
   setChannelStatus(ok, error = null) {
     this.channelOk = ok;
     this.lastChannelError = error;
+    if (ok) {
+      this.channelErrors.clear();
+    }
+  }
+
+  setChannelCheckResult(chatId, ok, error = null) {
+    const key = String(chatId || '').trim();
+    if (!key) return;
+    if (ok) {
+      this.channelErrors.delete(key);
+      if (this.channelErrors.size === 0) {
+        this.channelOk = true;
+        this.lastChannelError = null;
+      } else {
+        const first = Array.from(this.channelErrors.values())[0];
+        this.channelOk = false;
+        this.lastChannelError = first.error;
+      }
+    } else {
+      const msg = error || `Verification failing for ${key}`;
+      this.channelErrors.set(key, { chat_id: key, error: msg, updated_at: Date.now() });
+      this.channelOk = false;
+      this.lastChannelError = msg;
+    }
   }
 
   getStatus() {
     const token = getSetting('bot_token', '');
     const username = this.botUsername || getSetting('bot_username', '');
     const enabled = getSetting('bot_enabled', 'true') === 'true';
+    const warnings = Array.from(this.channelErrors.values());
     return {
       status: !token ? 'not_connected' : this.status,
       mode: getSetting('bot_mode', 'polling'),
       enabled,
       bot_username: username,
       last_error: this.lastError,
-      channel_ok: this.channelOk,
-      channel_error: this.lastChannelError,
+      channel_ok: warnings.length > 0 ? false : this.channelOk,
+      channel_error: warnings.length > 0 ? warnings.map((w) => w.error).join(' | ') : this.lastChannelError,
+      channel_warnings: warnings,
     };
   }
 
@@ -179,6 +206,7 @@ class BotManager {
         await bot.telegram.setWebhook(fullWebhookUrl, {
           secret_token: webhookSecret || undefined,
           drop_pending_updates: false,
+          allowed_updates: ['message', 'callback_query', 'pre_checkout_query'],
         });
         this.status = 'connected';
         this.lastError = null;
@@ -195,7 +223,10 @@ class BotManager {
           return;
         }
         // Start polling without awaiting (Telegraf launch() resolves only on stop in some versions, or after init)
-        bot.launch({ dropPendingUpdates: false }).catch((err) => {
+        bot.launch({
+          dropPendingUpdates: false,
+          allowedUpdates: ['message', 'callback_query', 'pre_checkout_query'],
+        }).catch((err) => {
           const code = err?.response?.error_code;
           this.status = 'error';
           this.lastError = err?.response?.description || err?.message || 'Polling failed';
@@ -248,7 +279,7 @@ class BotManager {
     }
   }
 
-  async testConnection({ tokenOverride = '', channelOverride = '' } = {}) {
+  async testConnection({ tokenOverride = '', channelOverride = '', channelsOverride = null } = {}) {
     const token = (tokenOverride || getSetting('bot_token', '')).trim();
     if (!token) {
       return {
@@ -277,8 +308,17 @@ class BotManager {
     }
 
     const tokenMessage = `Connected as @${me.username}`;
-    const channelId = (channelOverride || getSetting('channel_username', '')).trim();
-    if (!channelId) {
+    let channelsToCheck = [];
+    if (Array.isArray(channelsOverride) && channelsOverride.length > 0) {
+      channelsToCheck = channelsOverride.filter((c) => c && c.chat_id);
+    } else {
+      const override = String(channelOverride || '').trim();
+      channelsToCheck = override
+        ? [{ chat_id: override, label: override }]
+        : getRequiredChannels();
+    }
+
+    if (channelsToCheck.length === 0) {
       return {
         tokenOk: true,
         botUsername: me.username,
@@ -288,39 +328,36 @@ class BotManager {
       };
     }
 
-    try {
-      const member = await tempBot.telegram.getChatMember(channelId, me.id);
-      const isAdmin = member?.status === 'administrator' || member?.status === 'creator';
-      if (isAdmin) {
-        this.setChannelStatus(true, null);
-        return {
-          tokenOk: true,
-          botUsername: me.username,
-          tokenMessage,
-          channelOk: true,
-          channelMessage: `Channel ${channelId}: bot is admin ✓`,
-        };
+    const messages = [];
+    let allOk = true;
+    for (const ch of channelsToCheck) {
+      try {
+        const member = await tempBot.telegram.getChatMember(ch.chat_id, me.id);
+        const isAdmin = member?.status === 'administrator' || member?.status === 'creator';
+        if (isAdmin) {
+          this.setChannelCheckResult(ch.chat_id, true, null);
+          messages.push(`Channel ${ch.chat_id}: bot is admin ✓`);
+        } else {
+          allOk = false;
+          const msg = `Bot is in ${ch.chat_id} but is NOT an administrator. Go to Channel → Administrators → Add Admin → choose @${me.username} → Save.`;
+          this.setChannelCheckResult(ch.chat_id, false, msg);
+          messages.push(msg);
+        }
+      } catch (err) {
+        allOk = false;
+        const msg = explainChannelError(err, ch.chat_id);
+        this.setChannelCheckResult(ch.chat_id, false, msg);
+        messages.push(msg);
       }
-      const msg = `Bot is in ${channelId} but is NOT an administrator. Go to Channel → Administrators → Add Admin → choose @${me.username} → Save.`;
-      this.setChannelStatus(false, msg);
-      return {
-        tokenOk: true,
-        botUsername: me.username,
-        tokenMessage,
-        channelOk: false,
-        channelMessage: msg,
-      };
-    } catch (err) {
-      const msg = explainChannelError(err);
-      this.setChannelStatus(false, msg);
-      return {
-        tokenOk: true,
-        botUsername: me.username,
-        tokenMessage,
-        channelOk: false,
-        channelMessage: msg,
-      };
     }
+
+    return {
+      tokenOk: true,
+      botUsername: me.username,
+      tokenMessage,
+      channelOk: allOk,
+      channelMessage: messages.join(' | '),
+    };
   }
 }
 

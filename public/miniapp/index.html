@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Refer &amp; Earn</title>
+  <link rel="stylesheet" href="/app/style.css">
+  <script src="/app/telegram-web-app.js"></script>
+  <script src="/app/app.js" defer></script>
+</head>
+<body>
+  <div id="ma-toast-container" class="ma-toast-container" aria-live="polite"></div>
+
+  <!-- Outside Telegram / Auth Error View -->
+  <section id="ma-gate-view" class="ma-gate hidden">
+    <div class="ma-gate-card">
+      <div class="ma-gate-icon" id="ma-gate-icon">📱</div>
+      <h1 id="ma-gate-title">Open Inside Telegram</h1>
+      <p id="ma-gate-desc">Please launch this Mini App from your Telegram bot to access your wallet, daily rewards, and referrals.</p>
+      <div id="ma-gate-actions" class="ma-gate-actions hidden">
+        <a id="ma-join-link" class="ma-btn ma-btn-primary ma-btn-full hidden" href="#" target="_blank" rel="noopener noreferrer">📢 Join Channel</a>
+        <button id="ma-recheck-btn" type="button" class="ma-btn ma-btn-secondary ma-btn-full">✅ I Have Joined – Recheck</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Mini App Shell -->
+  <div id="ma-shell" class="ma-shell hidden">
+    <header class="ma-topbar">
+      <div class="ma-user-meta">
+        <div class="ma-user-name" id="ma-user-name">User</div>
+        <div class="ma-rank-pill" id="ma-user-rank">🌱 Starter</div>
+      </div>
+      <div class="ma-topbar-actions">
+        <button id="ma-lang-btn" type="button" class="ma-chip-btn" aria-label="Switch Language">🌐 EN</button>
+      </div>
+    </header>
+
+    <main class="ma-main" id="ma-main">
+      <!-- HOME TAB -->
+      <section id="tab-home" class="ma-tab-panel">
+        <div class="ma-hero-card">
+          <div class="ma-hero-label" data-i18n="avail_balance">Available Balance</div>
+          <div class="ma-hero-coins" id="ma-balance-coins">0 🪙</div>
+          <div class="ma-hero-bdt" id="ma-balance-bdt">৳0.00</div>
+          <div class="ma-hero-subrow">
+            <div>
+              <span data-i18n="pending">Pending</span>:
+              <strong id="ma-reserved-coins">0 🪙</strong>
+            </div>
+            <div>
+              <span data-i18n="total_earned">Total Earned</span>:
+              <strong id="ma-earned-coins">0 🪙</strong>
+            </div>
+          </div>
+        </div>
+
+        <div id="ma-promo-banner" class="ma-promo-banner hidden"></div>
+
+        <div class="ma-card">
+          <div class="ma-card-head">
+            <div>
+              <h2 class="ma-card-title" data-i18n="daily_checkin">🎁 Daily Check-In</h2>
+              <p class="ma-card-sub" id="ma-daily-sub">Claim daily bonus coins</p>
+            </div>
+            <div class="ma-streak-badge" id="ma-streak-badge">🔥 0d</div>
+          </div>
+          <button id="ma-daily-btn" type="button" class="ma-btn ma-btn-primary ma-btn-full">Claim Daily Bonus</button>
+        </div>
+
+        <div class="ma-card">
+          <div class="ma-card-head">
+            <h2 class="ma-card-title" data-i18n="rank_progress">🏅 Rank Progress</h2>
+            <span class="ma-muted" id="ma-rank-progress-text">0%</span>
+          </div>
+          <div class="ma-progress-track">
+            <div class="ma-progress-fill" id="ma-rank-progress-fill"></div>
+          </div>
+          <p class="ma-card-sub" id="ma-rank-next-desc"></p>
+        </div>
+
+        <div class="ma-stats-grid">
+          <div class="ma-stat-box">
+            <div class="ma-stat-num" id="ma-stat-direct">0</div>
+            <div class="ma-stat-lbl" data-i18n="direct_refs">Direct Referrals</div>
+          </div>
+          <div class="ma-stat-box">
+            <div class="ma-stat-num" id="ma-stat-success">0</div>
+            <div class="ma-stat-lbl" data-i18n="successful_refs">Verified</div>
+          </div>
+          <div class="ma-stat-box">
+            <div class="ma-stat-num" id="ma-stat-comm">0 🪙</div>
+            <div class="ma-stat-lbl" data-i18n="comm_earned">Commission</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- EARN TAB -->
+      <section id="tab-earn" class="ma-tab-panel hidden">
+        <div class="ma-card">
+          <h2 class="ma-card-title" data-i18n="refer_earn">👥 Refer &amp; Earn</h2>
+          <p class="ma-card-sub" id="ma-refer-reward-line"></p>
+          <div class="ma-ref-box">
+            <code id="ma-ref-link" class="ma-ref-code">—</code>
+          </div>
+          <div class="ma-btn-row">
+            <button id="ma-copy-ref-btn" type="button" class="ma-btn ma-btn-secondary">📋 <span data-i18n="copy">Copy</span></button>
+            <button id="ma-share-ref-btn" type="button" class="ma-btn ma-btn-primary">📤 <span data-i18n="share">Share</span></button>
+          </div>
+        </div>
+
+        <div class="ma-card">
+          <div class="ma-card-head">
+            <h2 class="ma-card-title" data-i18n="tasks_title">📋 Tasks &amp; Missions</h2>
+          </div>
+          <div id="ma-tasks-list" class="ma-stack"></div>
+        </div>
+
+        <div class="ma-card">
+          <div class="ma-card-head">
+            <h2 class="ma-card-title" data-i18n="leaderboard">🏆 Leaderboard</h2>
+            <div class="ma-seg">
+              <button type="button" class="ma-seg-btn active" data-lb-period="month" data-i18n="this_month">Month</button>
+              <button type="button" class="ma-seg-btn" data-lb-period="all" data-i18n="all_time">All</button>
+            </div>
+          </div>
+          <div id="ma-lb-mine" class="ma-lb-mine"></div>
+          <div id="ma-lb-list" class="ma-stack"></div>
+        </div>
+      </section>
+
+      <!-- WALLET TAB -->
+      <section id="tab-wallet" class="ma-tab-panel hidden">
+        <div class="ma-card">
+          <div class="ma-card-head">
+            <h2 class="ma-card-title" data-i18n="payout_account">💳 Payout Account</h2>
+            <span id="ma-saved-account-badge" class="ma-badge">Not set</span>
+          </div>
+          <form id="ma-account-form" class="ma-form">
+            <div class="ma-method-pills" id="ma-method-pills">
+              <button type="button" class="ma-method-btn active" data-method="bkash">bKash</button>
+              <button type="button" class="ma-method-btn" data-method="nagad">Nagad</button>
+              <button type="button" class="ma-method-btn" data-method="rocket">Rocket</button>
+            </div>
+            <input id="ma-account-number" type="tel" inputmode="numeric" maxlength="14" placeholder="01712345678" required>
+            <button type="submit" class="ma-btn ma-btn-secondary ma-btn-full" data-i18n="save_account">Save Account Number</button>
+          </form>
+        </div>
+
+        <div class="ma-card">
+          <div class="ma-card-head">
+            <h2 class="ma-card-title" data-i18n="withdraw_title">💸 Request Withdrawal</h2>
+            <span id="ma-rate-badge" class="ma-muted">100 🪙 = ৳1</span>
+          </div>
+          <p class="ma-card-sub" id="ma-withdraw-limits"></p>
+          <div id="ma-presets" class="ma-presets"></div>
+          <form id="ma-withdraw-form" class="ma-form">
+            <div class="ma-input-group">
+              <span class="ma-input-prefix">৳</span>
+              <input id="ma-withdraw-amount" type="number" min="1" step="1" placeholder="Amount in Taka" required>
+            </div>
+            <button id="ma-withdraw-submit" type="submit" class="ma-btn ma-btn-primary ma-btn-full" data-i18n="submit_withdraw">Submit Request</button>
+          </form>
+        </div>
+
+        <div class="ma-card">
+          <h2 class="ma-card-title" data-i18n="recent_withdrawals">🧾 Recent Withdrawals</h2>
+          <div id="ma-withdrawals-list" class="ma-stack"></div>
+        </div>
+      </section>
+
+      <!-- HISTORY TAB -->
+      <section id="tab-history" class="ma-tab-panel hidden">
+        <div class="ma-card">
+          <div class="ma-card-head">
+            <h2 class="ma-card-title" data-i18n="activity_history">📜 Activity History</h2>
+            <div class="ma-seg">
+              <button type="button" class="ma-seg-btn active" data-hist-tab="tx" data-i18n="transactions">Ledger</button>
+              <button type="button" class="ma-seg-btn" data-hist-tab="refs" data-i18n="referrals">Referrals</button>
+            </div>
+          </div>
+          <div id="ma-history-list" class="ma-stack"></div>
+          <div id="ma-history-pager" class="ma-pager hidden">
+            <button id="ma-hist-prev" type="button" class="ma-btn ma-btn-secondary">⬅️ Prev</button>
+            <span id="ma-hist-page-info" class="ma-muted">1 / 1</span>
+            <button id="ma-hist-next" type="button" class="ma-btn ma-btn-secondary">Next ➡️</button>
+          </div>
+        </div>
+
+        <div id="ma-support-card" class="ma-card hidden">
+          <h2 class="ma-card-title" data-i18n="need_help">💬 Need Help?</h2>
+          <p class="ma-card-sub" data-i18n="support_desc">Contact our support team if you have any questions about referrals or payouts.</p>
+          <a id="ma-support-link" class="ma-btn ma-btn-secondary ma-btn-full" href="#" target="_blank" rel="noopener noreferrer" data-i18n="contact_support">Contact Support</a>
+        </div>
+      </section>
+    </main>
+
+    <!-- Bottom Tab Navigation -->
+    <nav class="ma-bottom-nav" id="ma-bottom-nav" aria-label="Primary Navigation">
+      <button type="button" class="ma-nav-btn active" data-tab="home">
+        <span class="ma-nav-ico">🏠</span>
+        <span data-i18n="nav_home">Home</span>
+      </button>
+      <button type="button" class="ma-nav-btn" data-tab="earn">
+        <span class="ma-nav-ico">🎯</span>
+        <span data-i18n="nav_earn">Earn</span>
+      </button>
+      <button type="button" class="ma-nav-btn" data-tab="wallet">
+        <span class="ma-nav-ico">💰</span>
+        <span data-i18n="nav_wallet">Wallet</span>
+      </button>
+      <button type="button" class="ma-nav-btn" data-tab="history">
+        <span class="ma-nav-ico">📜</span>
+        <span data-i18n="nav_history">History</span>
+      </button>
+    </nav>
+  </div>
+</body>
+</html>
